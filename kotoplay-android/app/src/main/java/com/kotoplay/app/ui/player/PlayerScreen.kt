@@ -288,10 +288,10 @@ fun PlayerScreen(
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                this.settings.javaScriptEnabled = true
+                                this.settings.domStorageEnabled = true
+                                this.settings.mediaPlaybackRequiresUserGesture = false
+                                this.settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 webChromeClient = WebChromeClient()
                                 webViewClient = WebViewClient()
                                 addJavascriptInterface(
