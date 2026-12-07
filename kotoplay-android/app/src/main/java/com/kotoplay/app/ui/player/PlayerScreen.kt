@@ -181,8 +181,7 @@ fun PlayerScreen(
 
     // Controle de auto-ocultar HUD após inatividade
     var interactionNonce by remember { mutableIntStateOf(0) }
-    val bumpInteraction = remember { { interactionNonce++ } }
-
+    val bumpInteraction: () -> Unit = remember { { interactionNonce += 1 } }
     // Seekbar suave durante arraste
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewFraction by remember { mutableFloatStateOf(0f) }
