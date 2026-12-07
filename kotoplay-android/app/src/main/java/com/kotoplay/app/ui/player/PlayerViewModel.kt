@@ -33,6 +33,23 @@ enum class MediaSourceType {
     LOCAL, STREAM, YOUTUBE, DEMO
 }
 
+enum class VideoResizeMode(val label: String) {
+    FIT("Ajustar"),
+    ZOOM("Preencher"),
+    FILL("Esticar")
+}
+
+data class EmbeddedTrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String,
+    val details: String,
+    val isSelected: Boolean,
+    val isSupported: Boolean,
+    val isImageSubtitle: Boolean = false
+)
+
 data class MediaLaunchRequest(
     val title: String,
     val sourceUri: String,
@@ -49,11 +66,20 @@ data class PlayerUiState(
     val sourceType: MediaSourceType = MediaSourceType.DEMO,
     val youtubeVideoId: String? = null,
     val isPlaying: Boolean = false,
+    val isMuted: Boolean = false,
+    val isLocked: Boolean = false,
+    val resizeMode: VideoResizeMode = VideoResizeMode.FIT,
+    val showRemainingTime: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
+    val audioTracks: List<EmbeddedTrackOption> = emptyList(),
+    val embeddedSubTracks: List<EmbeddedTrackOption> = emptyList(),
     val primaryTrack: SubtitleTrackData? = null,
     val secondaryTrack: SubtitleTrackData? = null,
+    val useEmbeddedPrimarySub: Boolean = false,
+    val primarySubDisabled: Boolean = false,
+    val hasBitmapEmbeddedCue: Boolean = false,
     val embeddedCueText: String = "",
     val activePrimaryIndex: Int = -1,
     val activeSecondaryText: String = "",
@@ -67,6 +93,7 @@ data class PlayerUiState(
     val showControls: Boolean = true,
     val showTranscript: Boolean = false,
     val showOffsetSheet: Boolean = false,
+    val showTrackDialog: Boolean = false,
     val lookupResponse: FullLookupResponse? = null,
     val lookupFullText: String = "",
     val selectedRange: IntRange? = null,
@@ -99,11 +126,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var lastAutoPausedCueIndex: Int = -1
     private var lastSavedHistoryAt: Long = 0L
 
-    // Callback para o PlayerScreen solicitar ações ao ExoPlayer / YouTube / Demo
+    // Callbacks para o PlayerScreen solicitar ações ao ExoPlayer / YouTube / Demo
     var onCommandSeek: ((Long) -> Unit)? = null
     var onCommandPause: (() -> Unit)? = null
     var onCommandPlay: (() -> Unit)? = null
     var onCommandSpeed: ((Float) -> Unit)? = null
+    var onCommandMute: ((Boolean) -> Unit)? = null
+    var onCommandSelectAudioTrack: ((groupIndex: Int, trackIndex: Int) -> Unit)? = null
+    var onCommandSelectEmbeddedSubTrack: ((groupIndex: Int, trackIndex: Int) -> Unit)? = null
+    var onCommandDisableEmbeddedSub: (() -> Unit)? = null
 
     fun openMedia(request: MediaLaunchRequest) {
         val currentSettings = settings.value
@@ -145,8 +176,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val ptRaw = app.assets.open("demo_pt.srt").bufferedReader(Charsets.UTF_8).readText()
         val jpTrack = SubtitleParser.parse(jpRaw, "demo_jp.srt")
         val ptTrack = SubtitleParser.parse(ptRaw, "demo_pt.srt")
-        _uiState.update { it.copy(primaryTrack = jpTrack, secondaryTrack = ptTrack) }
-        onPlaybackTick(850L, 64_500L)
+        _uiState.update {
+            it.copy(
+                primaryTrack = jpTrack,
+                secondaryTrack = ptTrack,
+                useEmbeddedPrimarySub = false,
+                primarySubDisabled = false
+            )
+        }
+        onPlaybackTick(850L, 64_500L, forceRefresh = true)
     }
 
     private suspend fun saveHistoryRecord(request: MediaLaunchRequest) {
@@ -186,11 +224,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (isSecondary) {
                         state.copy(
                             secondaryTrack = parsed,
-                            statusMessage = "Legenda secundária carregada: ${parsed.cues.size} falas"
+                            statusMessage = "Legenda 2ª carregada: ${parsed.cues.size} falas"
                         )
                     } else {
                         state.copy(
                             primaryTrack = parsed,
+                            useEmbeddedPrimarySub = false,
+                            primarySubDisabled = false,
+                            hasBitmapEmbeddedCue = false,
                             activePrimaryIndex = -1,
                             statusMessage = "Legenda carregada: ${parsed.cues.size} falas (${parsed.format.name})"
                         )
@@ -221,15 +262,112 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun onEmbeddedCueChanged(text: String) {
-        val cleaned = text.trim()
+    fun onTracksUpdated(
+        audio: List<EmbeddedTrackOption>,
+        text: List<EmbeddedTrackOption>
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                audioTracks = audio,
+                embeddedSubTracks = text
+            )
+        }
+    }
+
+    fun selectAudioTrack(option: EmbeddedTrackOption) {
+        onCommandSelectAudioTrack?.invoke(option.groupIndex, option.trackIndex)
+        _uiState.update {
+            it.copy(
+                audioTracks = it.audioTracks.map { t ->
+                    t.copy(isSelected = t.groupIndex == option.groupIndex && t.trackIndex == option.trackIndex)
+                },
+                statusMessage = "Áudio: ${option.label}"
+            )
+        }
+    }
+
+    fun selectEmbeddedSubtitleTrack(option: EmbeddedTrackOption) {
+        _uiState.update {
+            it.copy(
+                useEmbeddedPrimarySub = true,
+                primarySubDisabled = false,
+                embeddedCueText = "",
+                activeTokens = emptyList(),
+                hasBitmapEmbeddedCue = option.isImageSubtitle,
+                embeddedSubTracks = it.embeddedSubTracks.map { t ->
+                    t.copy(isSelected = t.groupIndex == option.groupIndex && t.trackIndex == option.trackIndex)
+                },
+                statusMessage = if (option.isImageSubtitle) {
+                    "Legenda: ${option.label} (imagem — não clicável)"
+                } else {
+                    "Legenda: ${option.label}"
+                }
+            )
+        }
+        onCommandSelectEmbeddedSubTrack?.invoke(option.groupIndex, option.trackIndex)
+    }
+
+    fun selectExternalPrimarySubtitle() {
+        val track = _uiState.value.primaryTrack ?: return
+        _uiState.update {
+            it.copy(
+                useEmbeddedPrimarySub = false,
+                primarySubDisabled = false,
+                hasBitmapEmbeddedCue = false,
+                activePrimaryIndex = -1,
+                statusMessage = "Legenda externa: ${track.name}"
+            )
+        }
+        onCommandDisableEmbeddedSub?.invoke()
+        val cur = _uiState.value
+        onPlaybackTick(cur.positionMs, cur.durationMs, forceRefresh = true)
+    }
+
+    fun disablePrimarySubtitle() {
+        tokenizeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                primarySubDisabled = true,
+                embeddedCueText = "",
+                activeTokens = emptyList(),
+                hasBitmapEmbeddedCue = false,
+                embeddedSubTracks = it.embeddedSubTracks.map { t -> t.copy(isSelected = false) },
+                statusMessage = "Legenda principal desativada"
+            )
+        }
+        onCommandDisableEmbeddedSub?.invoke()
+    }
+
+    fun clearSecondarySubtitle() {
+        _uiState.update {
+            it.copy(
+                secondaryTrack = null,
+                activeSecondaryText = "",
+                statusMessage = "Legenda secundária removida"
+            )
+        }
+    }
+
+    fun onEmbeddedCueChanged(rawText: String, hasBitmap: Boolean = false) {
         val state = _uiState.value
-        if (state.primaryTrack != null) return // legenda externa tem prioridade
-        if (cleaned == state.embeddedCueText) return
-        _uiState.update { it.copy(embeddedCueText = cleaned) }
+        if (state.primarySubDisabled) return
+        if (state.primaryTrack != null && !state.useEmbeddedPrimarySub) return
+
+        val cleaned = if (rawText.isNotBlank()) SubtitleParser.cleanInlineText(rawText) else ""
+        val showBitmap = hasBitmap && cleaned.isEmpty()
+
+        if (cleaned == state.embeddedCueText && showBitmap == state.hasBitmapEmbeddedCue) return
+
+        _uiState.update {
+            it.copy(
+                embeddedCueText = cleaned,
+                hasBitmapEmbeddedCue = showBitmap
+            )
+        }
         if (cleaned.isNotEmpty()) {
             requestTokenization(cleaned)
         } else {
+            tokenizeJob?.cancel()
             _uiState.update { it.copy(activeTokens = emptyList()) }
         }
     }
@@ -240,12 +378,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPlaybackTick(positionMs: Long, durationMs: Long, forceRefresh: Boolean = false) {
         val state = _uiState.value
-        val cues = state.primaryTrack?.cues.orEmpty()
+        val usingExternalPrimary = !state.primarySubDisabled &&
+            state.primaryTrack != null &&
+            !state.useEmbeddedPrimarySub
+        val cues = if (usingExternalPrimary) state.primaryTrack?.cues.orEmpty() else emptyList()
         val secCues = state.secondaryTrack?.cues.orEmpty()
         val offset = state.subtitleOffsetMs
 
-        // Loop da frase atual
-        if (state.loopCurrentCue && state.isPlaying && state.activePrimaryIndex in cues.indices) {
+        // Loop da frase atual (para legendas externas com timestamps conhecidos)
+        if (usingExternalPrimary && state.loopCurrentCue && state.isPlaying && state.activePrimaryIndex in cues.indices) {
             val activeCue = cues[state.activePrimaryIndex]
             val endWithOffset = activeCue.endMs + offset
             if (positionMs >= endWithOffset - 40L) {
@@ -256,7 +397,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Auto-pause ao terminar a legenda atual
-        if (state.autoPauseEnabled && state.isPlaying && state.activePrimaryIndex in cues.indices) {
+        if (usingExternalPrimary && state.autoPauseEnabled && state.isPlaying && state.activePrimaryIndex in cues.indices) {
             val activeCue = cues[state.activePrimaryIndex]
             val endWithOffset = activeCue.endMs + offset
             if (positionMs >= endWithOffset - 60L && lastAutoPausedCueIndex != state.activePrimaryIndex) {
@@ -267,11 +408,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val newPrimaryIdx = if (cues.isNotEmpty()) cues.findActiveIndex(positionMs, offset) else -1
+        val newPrimaryIdx = if (usingExternalPrimary && cues.isNotEmpty()) {
+            cues.findActiveIndex(positionMs, offset)
+        } else -1
         val secIdx = if (secCues.isNotEmpty()) secCues.findActiveIndex(positionMs, offset) else -1
         val newSecText = if (secIdx in secCues.indices) secCues[secIdx].text else ""
 
-        val primaryChanged = forceRefresh || newPrimaryIdx != state.activePrimaryIndex
+        val primaryChanged = usingExternalPrimary && (forceRefresh || newPrimaryIdx != state.activePrimaryIndex)
         _uiState.update {
             it.copy(
                 positionMs = positionMs,
@@ -282,13 +425,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        if (primaryChanged && cues.isNotEmpty()) {
+        if (primaryChanged) {
             if (newPrimaryIdx in cues.indices) {
                 if (newPrimaryIdx != lastAutoPausedCueIndex) {
                     lastAutoPausedCueIndex = -1
                 }
                 requestTokenization(cues[newPrimaryIdx].text)
             } else {
+                tokenizeJob?.cancel()
                 _uiState.update { it.copy(activeTokens = emptyList()) }
             }
         }
@@ -318,16 +462,114 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun currentPrimarySubtitleText(): String {
         val state = _uiState.value
+        if (state.primarySubDisabled) return ""
         val cues = state.primaryTrack?.cues
-        return if (cues != null && state.activePrimaryIndex in cues.indices) {
-            cues[state.activePrimaryIndex].text
+        return if (cues != null && !state.useEmbeddedPrimarySub) {
+            if (state.activePrimaryIndex in cues.indices) cues[state.activePrimaryIndex].text else ""
         } else {
             state.embeddedCueText
         }
     }
 
+    fun isUsingNativeBitmapSubtitle(): Boolean {
+        val state = _uiState.value
+        if (state.primarySubDisabled) return false
+        val usingEmbedded = state.primaryTrack == null || state.useEmbeddedPrimarySub
+        return usingEmbedded && state.hasBitmapEmbeddedCue
+    }
+
+    fun activeSubtitleSummary(): String {
+        val state = _uiState.value
+        if (state.primarySubDisabled) return "Legenda desativada"
+        val external = state.primaryTrack
+        if (external != null && !state.useEmbeddedPrimarySub) {
+            val off = if (state.subtitleOffsetMs != 0L) " • ${if (state.subtitleOffsetMs > 0) "+" else ""}${state.subtitleOffsetMs}ms" else ""
+            return "${external.name} (${external.cues.size} falas)$off"
+        }
+        val selectedEmb = state.embeddedSubTracks.firstOrNull { it.isSelected }
+        if (selectedEmb != null) {
+            return "Embutida: ${selectedEmb.label}"
+        }
+        return if (state.embeddedSubTracks.isNotEmpty()) {
+            "${state.embeddedSubTracks.size} legenda(s) no vídeo (toque em CC)"
+        } else {
+            "Sem legenda (toque em CC)"
+        }
+    }
+
+    fun seekRelativeMs(deltaMs: Long): Long {
+        val state = _uiState.value
+        val target = if (state.durationMs > 0L) {
+            (state.positionMs + deltaMs).coerceIn(0L, state.durationMs)
+        } else {
+            (state.positionMs + deltaMs).coerceAtLeast(0L)
+        }
+        lastAutoPausedCueIndex = -1
+        onCommandSeek?.invoke(target)
+        onPlaybackTick(target, state.durationMs, forceRefresh = true)
+        return target
+    }
+
+    fun togglePlayPause() {
+        if (_uiState.value.isPlaying) {
+            onCommandPause?.invoke()
+            _uiState.update { it.copy(isPlaying = false) }
+        } else {
+            onCommandPlay?.invoke()
+            _uiState.update { it.copy(isPlaying = true) }
+        }
+    }
+
+    fun toggleMute() {
+        val next = !_uiState.value.isMuted
+        _uiState.update {
+            it.copy(
+                isMuted = next,
+                statusMessage = if (next) "Áudio silenciado" else "Áudio ativado"
+            )
+        }
+        onCommandMute?.invoke(next)
+    }
+
+    fun toggleLock() {
+        _uiState.update {
+            val next = !it.isLocked
+            it.copy(
+                isLocked = next,
+                showControls = !next,
+                showOffsetSheet = false,
+                showTrackDialog = false,
+                showTranscript = false,
+                statusMessage = if (next) "Tela bloqueada" else "Tela desbloqueada"
+            )
+        }
+    }
+
+    fun cycleResizeMode() {
+        _uiState.update {
+            val next = when (it.resizeMode) {
+                VideoResizeMode.FIT -> VideoResizeMode.ZOOM
+                VideoResizeMode.ZOOM -> VideoResizeMode.FILL
+                VideoResizeMode.FILL -> VideoResizeMode.FIT
+            }
+            it.copy(resizeMode = next, statusMessage = "Proporção: ${next.label}")
+        }
+    }
+
+    fun toggleRemainingTime() {
+        _uiState.update { it.copy(showRemainingTime = !it.showRemainingTime) }
+    }
+
+    fun setShowTrackDialog(show: Boolean) {
+        _uiState.update { it.copy(showTrackDialog = show) }
+    }
+
+    fun showToast(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
+    }
+
     fun lookupToken(token: SubtitleToken) {
-        if (token.isPunctuation) return
+        if (token.isPunctuation || _uiState.value.isLocked) return
         val fullText = currentPrimarySubtitleText()
         if (fullText.isBlank()) return
         lookupAtIndex(fullText, token.startIndex, preferredLength = token.surface.length)
@@ -435,8 +677,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun jumpRelativeCue(delta: Int) {
         val state = _uiState.value
-        val cues = state.primaryTrack?.cues ?: return
-        if (cues.isEmpty()) return
+        val cues = if (!state.useEmbeddedPrimarySub) state.primaryTrack?.cues else null
+        if (cues.isNullOrEmpty()) {
+            // Sem legenda externa com índice: pula +/- 5s ou volta 3s para repetir
+            val fallbackMs = when {
+                delta < 0 -> -5_000L
+                delta > 0 -> 5_000L
+                else -> -3_000L
+            }
+            seekRelativeMs(fallbackMs)
+            showToast(if (delta == 0) "Voltando 3s" else "${if (fallbackMs > 0) "+" else ""}${fallbackMs / 1000}s")
+            return
+        }
         val adjusted = state.positionMs - state.subtitleOffsetMs
         val targetIndex = when {
             delta == 0 -> {
@@ -491,7 +743,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleFurigana() {
-        _uiState.update { it.copy(showFurigana = !it.showFurigana) }
+        _uiState.update {
+            val next = !it.showFurigana
+            it.copy(
+                showFurigana = next,
+                statusMessage = if (next) "Furigana ativado" else "Furigana oculto"
+            )
+        }
     }
 
     fun cycleSecondaryMode() {
@@ -502,9 +760,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 SecondarySubMode.HIDDEN -> SecondarySubMode.VISIBLE
             }
             val label = when (next) {
-                SecondarySubMode.VISIBLE -> "Legenda 2: visível"
-                SecondarySubMode.BLURRED -> "Legenda 2: oculta (toque p/ revelar)"
-                SecondarySubMode.HIDDEN -> "Legenda 2: desativada"
+                SecondarySubMode.VISIBLE -> "Legenda 2ª: visível"
+                SecondarySubMode.BLURRED -> "Legenda 2ª: borrada (toque p/ revelar)"
+                SecondarySubMode.HIDDEN -> "Legenda 2ª: oculta"
             }
             it.copy(secondaryMode = next, statusMessage = label)
         }
@@ -515,12 +773,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _uiState.update { it.copy(playbackSpeed = speed) }
+        _uiState.update { it.copy(playbackSpeed = speed, statusMessage = "Velocidade: ${speed}x") }
         onCommandSpeed?.invoke(speed)
     }
 
     fun toggleControls() {
         _uiState.update { it.copy(showControls = !it.showControls) }
+    }
+
+    fun setShowControls(show: Boolean) {
+        _uiState.update { it.copy(showControls = show) }
     }
 
     fun setShowTranscript(show: Boolean) {
@@ -554,7 +816,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val utf8 = String(bytes, Charsets.UTF_8)
-        // Se tiver muitos caracteres de substituição , tenta Shift_JIS (comum em legendas antigas de anime)
+        // Se tiver muitos caracteres de substituição, tenta Shift_JIS (comum em legendas antigas de anime)
         val replacementCount = utf8.count { it == '\uFFFD' }
         if (replacementCount > 3 && Charset.isSupported("Shift_JIS")) {
             return String(bytes, Charset.forName("Shift_JIS"))
