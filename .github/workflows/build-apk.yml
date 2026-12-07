@@ -35,6 +35,42 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache persistent debug keystore (fallback)
+        uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: kotoplay-debug-keystore-v1
+
+      - name: Configure consistent APK signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > /tmp/kotoplay-signing.jks
+            echo "KOTO_KEYSTORE_PATH=/tmp/kotoplay-signing.jks" >> "$GITHUB_ENV"
+            echo "KOTO_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-android}" >> "$GITHUB_ENV"
+            echo "KOTO_KEY_ALIAS=${KEY_ALIAS:-kotoplay}" >> "$GITHUB_ENV"
+            echo "KOTO_KEY_PASSWORD=${KEY_PASSWORD:-${KEYSTORE_PASSWORD:-android}}" >> "$GITHUB_ENV"
+            echo "Assinatura fixa via GitHub Secret KEYSTORE_BASE64 ativada."
+          elif [ -f ~/.android/debug.keystore ]; then
+            echo "Usando debug.keystore reaproveitada do cache (configure o secret KEYSTORE_BASE64 para assinatura permanente)."
+          else
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=KotoPlay Debug,O=KotoPlay,C=BR"
+            echo "debug.keystore criada e sera salva no cache para proximos builds."
+          fi
+
       - name: Configure Android 35 SDK
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -63,7 +99,11 @@ jobs:
 
       - name: Build Debug APK
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: gradle assembleDebug --stacktrace
+        run: |
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VER_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          echo "Compilando KotoPlay v${VER_NAME} (versionCode=${VER_CODE})..."
+          gradle assembleDebug -PkotoVersionCode="${VER_CODE}" -PkotoVersionName="${VER_NAME}" --stacktrace
 
       - name: Upload KotoPlay APK artifact
         uses: actions/upload-artifact@v6
