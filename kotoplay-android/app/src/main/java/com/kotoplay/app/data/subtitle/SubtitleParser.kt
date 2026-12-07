@@ -203,6 +203,23 @@ object SubtitleParser {
         return toMillis(h, m, s, ms)
     }
 
+    /**
+     * Limpa tags ASS/HTML de legendas embutidas vindas do ExoPlayer (onCues).
+     */
+    fun cleanInlineText(raw: String): String {
+        return raw
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
+            .let(::stripMarkup)
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+    }
+
     private fun stripMarkup(text: String): String {
         return text
             .replace(RUBY_RT_REGEX, "")
