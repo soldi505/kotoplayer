@@ -1,15 +1,26 @@
 package com.kotoplay.app.ui.player
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.speech.tts.TextToSpeech
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -21,41 +32,69 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -66,35 +105,56 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kotoplay.app.data.preferences.SecondarySubMode
+import com.kotoplay.app.data.subtitle.SubtitleTrackData
 import com.kotoplay.app.data.subtitle.formatTimestamp
 import com.kotoplay.app.domain.japanese.YouTubeUrlUtils
 import com.kotoplay.app.ui.theme.KotoColors
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -105,18 +165,144 @@ fun PlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val playerSettings by viewModel.settings.collectAsStateWithLifecycle()
+
+    // Menus locais e aba do seletor de faixas (0 = Áudio, 1 = Legendas)
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var trackDialogInitialTab by remember { mutableIntStateOf(1) }
+
+    // Controle de auto-ocultar HUD após inatividade
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    val bumpInteraction = remember { { interactionNonce++ } }
+
+    // Seekbar suave durante arraste
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekPreviewFraction by remember { mutableFloatStateOf(0f) }
+
+    // Feedback visual de double-tap (-10s / +10s acumulados)
+    var seekFeedbackSide by remember { mutableIntStateOf(0) } // -1 esquerda, 1 direita, 0 oculto
+    var seekFeedbackAccumSec by remember { mutableIntStateOf(0) }
+    var seekFeedbackTrigger by remember { mutableIntStateOf(0) }
+
+    // Feedback visual de gestos verticais (brilho / volume)
+    var gestureHudKind by remember { mutableIntStateOf(0) } // 0 oculto, 1 brilho, 2 volume
+    var gestureHudFraction by remember { mutableFloatStateOf(0f) }
+    var gestureDragging by remember { mutableStateOf(false) }
+    var gestureHudTrigger by remember { mutableIntStateOf(0) }
+
+    // Botão de desbloquear visível temporariamente quando tela está bloqueada
+    var showUnlockButton by remember { mutableStateOf(false) }
+    var unlockHintTrigger by remember { mutableIntStateOf(0) }
+
+    // === Tela cheia imersiva real (oculta barra de notificações e navegação + mantém tela acesa) ===
+    val hideSystemBars = remember(context) {
+        {
+            val window = context.findActivity()?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    DisposableEffect(view, lifecycleOwner) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        val prevCutoutMode = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else null
+        val prevBrightness = window?.attributes?.screenBrightness
+        val prevOrientation = activity?.requestedOrientation
+
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+        hideSystemBars()
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hideSystemBars()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                window.attributes = window.attributes.apply {
+                    if (prevCutoutMode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = prevCutoutMode
+                    }
+                    if (prevBrightness != null) {
+                        screenBrightness = prevBrightness
+                    }
+                }
+            }
+            if (activity != null && prevOrientation != null) {
+                activity.requestedOrientation = prevOrientation
+            }
+        }
+    }
+
+    // Reforça modo imersivo ao fechar menus/diálogos (popups podem fazer a barra reaparecer no Android)
+    LaunchedEffect(state.showTrackDialog, showSpeedMenu, showMoreMenu, state.showControls) {
+        if (!state.showTrackDialog && !showSpeedMenu && !showMoreMenu) {
+            delay(80L)
+            hideSystemBars()
+        }
+    }
+
+    // Botão Voltar físico do Android
+    BackHandler {
+        when {
+            state.lookupResponse != null -> viewModel.dismissLookup()
+            state.showTrackDialog -> viewModel.setShowTrackDialog(false)
+            state.showTranscript -> viewModel.setShowTranscript(false)
+            state.showOffsetSheet -> viewModel.setShowOffsetSheet(false)
+            state.isLocked -> {
+                showUnlockButton = true
+                unlockHintTrigger++
+                viewModel.showToast("Tela bloqueada — toque no cadeado para liberar")
+            }
+            else -> onBack()
+        }
+    }
 
     // Text-to-Speech japonês para ouvir a pronúncia no popup do dicionário
     val tts = remember {
-        var instance: TextToSpeech? = null
-        instance = TextToSpeech(context) { status ->
+        val holder = arrayOfNulls<TextToSpeech>(1)
+        val engine = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                instance?.language = Locale.JAPANESE
+                holder[0]?.language = Locale.JAPANESE
             }
         }
-        instance
+        holder[0] = engine
+        engine
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -129,6 +315,7 @@ fun PlayerScreen(
     val primarySubPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        hideSystemBars()
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -140,6 +327,7 @@ fun PlayerScreen(
     val secondarySubPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        hideSystemBars()
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -156,20 +344,96 @@ fun PlayerScreen(
     // Auto-ocultar toast de status
     LaunchedEffect(state.statusMessage) {
         if (state.statusMessage != null) {
-            delay(2300L)
+            delay(2200L)
             viewModel.clearStatusMessage()
         }
+    }
+
+    // Auto-ocultar feedback de double-tap (±10s)
+    LaunchedEffect(seekFeedbackTrigger) {
+        if (seekFeedbackSide != 0) {
+            delay(750L)
+            seekFeedbackSide = 0
+            seekFeedbackAccumSec = 0
+        }
+    }
+
+    // Auto-ocultar HUD de brilho/volume
+    LaunchedEffect(gestureHudTrigger, gestureDragging) {
+        if (gestureHudKind != 0 && !gestureDragging) {
+            delay(650L)
+            gestureHudKind = 0
+        }
+    }
+
+    // Auto-ocultar botão de desbloqueio
+    LaunchedEffect(unlockHintTrigger, state.isLocked) {
+        if (state.isLocked && showUnlockButton) {
+            delay(2800L)
+            showUnlockButton = false
+        } else if (!state.isLocked) {
+            showUnlockButton = false
+        }
+    }
+
+    // Auto-ocultar controles após 4s durante reprodução ativa
+    LaunchedEffect(
+        state.showControls,
+        state.isPlaying,
+        state.lookupResponse,
+        state.showTrackDialog,
+        state.showTranscript,
+        state.showOffsetSheet,
+        showSpeedMenu,
+        showMoreMenu,
+        isSeeking,
+        interactionNonce
+    ) {
+        if (state.showControls &&
+            state.isPlaying &&
+            state.lookupResponse == null &&
+            !state.showTrackDialog &&
+            !state.showTranscript &&
+            !state.showOffsetSheet &&
+            !showSpeedMenu &&
+            !showMoreMenu &&
+            !isSeeking
+        ) {
+            delay(4000L)
+            viewModel.setShowControls(false)
+        }
+    }
+
+    // Helper para disparar busca relativa ±10s com overlay animado
+    val triggerDoubleTapSeek = { side: Int ->
+        val deltaMs = if (side < 0) -10_000L else 10_000L
+        viewModel.seekRelativeMs(deltaMs)
+        if (seekFeedbackSide == side) {
+            seekFeedbackAccumSec += 10
+        } else {
+            seekFeedbackSide = side
+            seekFeedbackAccumSec = 10
+        }
+        seekFeedbackTrigger++
     }
 
     // === Engine 1: Media3 ExoPlayer (LOCAL / STREAM) ===
     val exoPlayer = remember(request.sourceUri, request.sourceType) {
         if (request.sourceType == MediaSourceType.LOCAL || request.sourceType == MediaSourceType.STREAM) {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
-                prepare()
-                if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
-                playWhenReady = true
-            }
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+            ExoPlayer.Builder(context)
+                .setAudioAttributes(audioAttrs, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
+                    prepare()
+                    if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
+                    playWhenReady = true
+                }
         } else null
     }
 
@@ -180,16 +444,57 @@ fun PlayerScreen(
                 viewModel.onPlayingChanged(isPlaying)
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                val (audioList, textList) = extractEmbeddedTracks(tracks)
+                viewModel.onTracksUpdated(audioList, textList)
+            }
+
             override fun onCues(cueGroup: CueGroup) {
                 val text = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
-                viewModel.onEmbeddedCueChanged(text)
+                val hasBitmap = cueGroup.cues.any { it.bitmap != null }
+                viewModel.onEmbeddedCueChanged(text, hasBitmap = hasBitmap)
             }
         }
         exoPlayer.addListener(listener)
+
+        // Lê faixas iniciais caso já estejam prontas
+        val (initAudio, initText) = extractEmbeddedTracks(exoPlayer.currentTracks)
+        if (initAudio.isNotEmpty() || initText.isNotEmpty()) {
+            viewModel.onTracksUpdated(initAudio, initText)
+        }
+
         viewModel.onCommandSeek = { ms -> exoPlayer.seekTo(ms) }
         viewModel.onCommandPause = { exoPlayer.pause() }
         viewModel.onCommandPlay = { exoPlayer.play() }
         viewModel.onCommandSpeed = { sp -> exoPlayer.playbackParameters = PlaybackParameters(sp) }
+        viewModel.onCommandMute = { muted -> exoPlayer.volume = if (muted) 0f else 1f }
+        viewModel.onCommandSelectAudioTrack = { groupIdx, trackIdx ->
+            val group = exoPlayer.currentTracks.groups.getOrNull(groupIdx)
+            if (group != null && group.type == C.TRACK_TYPE_AUDIO) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                    .build()
+            }
+        }
+        viewModel.onCommandSelectEmbeddedSubTrack = { groupIdx, trackIdx ->
+            val group = exoPlayer.currentTracks.groups.getOrNull(groupIdx)
+            if (group != null && group.type == C.TRACK_TYPE_TEXT) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                    .build()
+            }
+        }
+        viewModel.onCommandDisableEmbeddedSub = {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
 
         onDispose {
             exoPlayer.removeListener(listener)
@@ -227,6 +532,10 @@ fun PlayerScreen(
             viewModel.onPlayingChanged(true)
         }
         viewModel.onCommandSpeed = { sp -> demoSpeed = sp }
+        viewModel.onCommandMute = { /* modo demo não emite áudio */ }
+        viewModel.onCommandSelectAudioTrack = null
+        viewModel.onCommandSelectEmbeddedSubTrack = null
+        viewModel.onCommandDisableEmbeddedSub = null
 
         while (true) {
             if (demoPlaying) {
@@ -247,22 +556,51 @@ fun PlayerScreen(
         }
     }
 
+    // Estados atualizados para gestos dentro de pointerInput
+    val latestIsLocked by rememberUpdatedState(state.isLocked)
+    val latestHasLookup by rememberUpdatedState(state.lookupResponse != null)
+    val latestTriggerSeek by rememberUpdatedState(triggerDoubleTapSeek)
+    val edgeGuardPx = with(density) { 48.dp.toPx() }
+
+    val toggleOrientation = {
+        val activity = context.findActivity()
+        if (activity != null) {
+            if (isLandscape) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                viewModel.showToast("Modo retrato")
+            } else {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                viewModel.showToast("Modo paisagem")
+            }
+        }
+        bumpInteraction()
+    }
+
+    val enterPip = {
+        val activity = context.findActivity()
+        if (activity != null) {
+            viewModel.setShowControls(false)
+            runCatching {
+                activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            }.onFailure {
+                viewModel.showToast("Picture-in-Picture não disponível neste aparelho")
+            }
+        }
+    }
+
+    val showNativeBitmapSub = viewModel.isUsingNativeBitmapSubtitle()
+    val exoResizeMode = when (state.resizeMode) {
+        VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (state.lookupResponse != null) {
-                    viewModel.dismissLookup()
-                } else {
-                    viewModel.toggleControls()
-                }
-            }
     ) {
-        // Superfície de vídeo
+        // 1) Superfície de vídeo
         when (request.sourceType) {
             MediaSourceType.LOCAL, MediaSourceType.STREAM -> {
                 if (exoPlayer != null) {
@@ -271,11 +609,21 @@ fun PlayerScreen(
                             PlayerView(ctx).apply {
                                 player = exoPlayer
                                 useController = false
-                                subtitleView?.visibility = android.view.View.GONE
+                                resizeMode = exoResizeMode
+                                subtitleView?.visibility = if (showNativeBitmapSub) View.VISIBLE else View.GONE
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
+                            }
+                        },
+                        update = { pv ->
+                            if (pv.resizeMode != exoResizeMode) {
+                                pv.resizeMode = exoResizeMode
+                            }
+                            val targetVis = if (showNativeBitmapSub) View.VISIBLE else View.GONE
+                            if (pv.subtitleView?.visibility != targetVis) {
+                                pv.subtitleView?.visibility = targetVis
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -319,6 +667,13 @@ fun PlayerScreen(
                                 viewModel.onCommandSpeed = { sp ->
                                     post { evaluateJavascript("kotoSetSpeed($sp)", null) }
                                 }
+                                viewModel.onCommandMute = { muted ->
+                                    val fn = if (muted) "mute" else "unMute"
+                                    post { evaluateJavascript("if (ytPlayer && ytPlayer.$fn) ytPlayer.$fn();", null) }
+                                }
+                                viewModel.onCommandSelectAudioTrack = null
+                                viewModel.onCommandSelectEmbeddedSubTrack = null
+                                viewModel.onCommandDisableEmbeddedSub = null
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -330,9 +685,232 @@ fun PlayerScreen(
             }
         }
 
-        // Gradientes sutis quando os controles estão visíveis
+        // 2) Camada dedicada de gestos:
+        //    - Toque simples: alternar controles (ou fechar popup / mostrar cadeado)
+        //    - Dois toques: esquerda -10s | centro play/pause | direita +10s
+        //    - Arrastar vertical: esquerda brilho | direita volume
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            when {
+                                latestIsLocked -> {
+                                    showUnlockButton = !showUnlockButton
+                                    if (showUnlockButton) unlockHintTrigger++
+                                }
+                                latestHasLookup -> viewModel.dismissLookup()
+                                else -> {
+                                    viewModel.toggleControls()
+                                    bumpInteraction()
+                                }
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            if (latestIsLocked || latestHasLookup) return@detectTapGestures
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                offset.x < width * 0.40f -> latestTriggerSeek(-1)
+                                offset.x > width * 0.60f -> latestTriggerSeek(1)
+                                else -> {
+                                    viewModel.togglePlayPause()
+                                    bumpInteraction()
+                                }
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    var activeMode = 0 // 0 nenhum, 1 brilho, 2 volume
+                    var currentValue = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            if (latestIsLocked || latestHasLookup) {
+                                activeMode = 0
+                                return@detectVerticalDragGestures
+                            }
+                            // Ignora bordas superior/inferior para não conflitar com gestos do Android
+                            if (startOffset.y < edgeGuardPx || startOffset.y > size.height - edgeGuardPx) {
+                                activeMode = 0
+                                return@detectVerticalDragGestures
+                            }
+                            if (startOffset.x < size.width / 2f) {
+                                activeMode = 1
+                                val win = context.findActivity()?.window
+                                val raw = win?.attributes?.screenBrightness ?: -1f
+                                currentValue = if (raw in 0f..1f) raw else 0.5f
+                            } else {
+                                activeMode = 2
+                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVol / 2)
+                                currentValue = curVol.toFloat() / maxVol.toFloat()
+                            }
+                            gestureDragging = true
+                            gestureHudKind = activeMode
+                            gestureHudFraction = currentValue
+                            gestureHudTrigger++
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (activeMode == 0) return@detectVerticalDragGestures
+                            val sensitivity = (size.height.toFloat() * 0.65f).coerceAtLeast(240f)
+                            currentValue = (currentValue - dragAmount / sensitivity).coerceIn(0f, 1f)
+                            if (activeMode == 1) {
+                                val win = context.findActivity()?.window
+                                if (win != null) {
+                                    val lp = win.attributes
+                                    lp.screenBrightness = currentValue.coerceIn(0.01f, 1f)
+                                    win.attributes = lp
+                                }
+                            } else if (activeMode == 2) {
+                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                if (am != null) {
+                                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val targetVol = (currentValue * maxVol).roundToInt().coerceIn(0, maxVol)
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                }
+                            }
+                            gestureHudKind = activeMode
+                            gestureHudFraction = currentValue
+                            gestureHudTrigger++
+                        },
+                        onDragEnd = {
+                            activeMode = 0
+                            gestureDragging = false
+                            gestureHudTrigger++
+                        },
+                        onDragCancel = {
+                            activeMode = 0
+                            gestureDragging = false
+                            gestureHudTrigger++
+                        }
+                    )
+                }
+        )
+
+        // 3) Feedback animado de Double-Tap (-10s / +10s)
         AnimatedVisibility(
-            visible = state.showControls,
+            visible = seekFeedbackSide == -1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topEnd = 160.dp, bottomEnd = 160.dp))
+                    .background(Color.White.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.FastRewind,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
+                    Text(
+                        text = "-${seekFeedbackAccumSec}s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = seekFeedbackSide == 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topStart = 160.dp, bottomStart = 160.dp))
+                    .background(Color.White.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.FastForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
+                    Text(
+                        text = "+${seekFeedbackAccumSec}s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // 4) HUD central de Brilho / Volume ao arrastar
+        AnimatedVisibility(
+            visible = gestureHudKind != 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .displayCutoutPadding()
+                .padding(top = 56.dp)
+        ) {
+            Surface(
+                color = Color(0xFF0E1118).copy(alpha = 0.88f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .width(196.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val hudIcon = when {
+                        gestureHudKind == 1 -> Icons.Default.Brightness6
+                        gestureHudFraction <= 0.01f -> Icons.Default.VolumeOff
+                        else -> Icons.Default.VolumeUp
+                    }
+                    Icon(
+                        hudIcon,
+                        contentDescription = null,
+                        tint = if (gestureHudKind == 1) KotoColors.Amber else KotoColors.Vermilion,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    LinearProgressIndicator(
+                        progress = { gestureHudFraction.coerceIn(0f, 1f) },
+                        color = if (gestureHudKind == 1) KotoColors.Amber else KotoColors.Vermilion,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                    Text(
+                        text = "${(gestureHudFraction * 100).roundToInt()}%",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 5) Gradientes sutis quando os controles estão visíveis
+        val controlsVisible = state.showControls && !state.isLocked && state.lookupResponse == null
+        AnimatedVisibility(
+            visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -341,45 +919,42 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(120.dp)
+                        .height(110.dp)
                         .align(Alignment.TopCenter)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                                listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent)
                             )
                         )
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(190.dp)
+                        .height(176.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
                             )
                         )
                 )
             }
         }
 
-        // Barra superior
+        // 6) Barra superior (título, áudio, legendas, velocidade, transcrição, mais opções)
         AnimatedVisibility(
-            visible = state.showControls,
+            visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
-            var showSpeedMenu by remember { mutableStateOf(false) }
-            var showSubMenu by remember { mutableStateOf(false) }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .displayCutoutPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
@@ -394,11 +969,15 @@ fun PlayerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subLabel = state.primaryTrack?.let {
-                        "${it.name} (${it.cues.size} falas)" + if (state.subtitleOffsetMs != 0L) " • ${state.subtitleOffsetMs}ms" else ""
-                    } ?: "Sem legenda externa (toque em CC)"
+                    val activeAudio = state.audioTracks.firstOrNull { it.isSelected }
+                    val metaLine = buildString {
+                        append(viewModel.activeSubtitleSummary())
+                        if (activeAudio != null && state.audioTracks.size > 1) {
+                            append(" • ♪ ${activeAudio.language.ifBlank { activeAudio.label }}")
+                        }
+                    }
                     Text(
-                        text = subLabel,
+                        text = metaLine,
                         color = KotoColors.TextSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -406,80 +985,57 @@ fun PlayerScreen(
                     )
                 }
 
-                // Menu de Legendas (.srt / .ass / .vtt)
-                Box {
-                    IconButton(onClick = { showSubMenu = true }) {
-                        Icon(Icons.Default.ClosedCaption, contentDescription = "Legendas", tint = Color.White)
-                    }
-                    DropdownMenu(
-                        expanded = showSubMenu,
-                        onDismissRequest = { showSubMenu = false },
-                        containerColor = KotoColors.InkCard
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Importar legenda JP (SRT/ASS/VTT)", color = KotoColors.TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Subtitles, null, tint = KotoColors.Vermilion) },
-                            onClick = {
-                                showSubMenu = false
-                                primarySubPicker.launch(arrayOf("*/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Importar legenda 2ª (PT/EN)", color = KotoColors.TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Translate, null, tint = KotoColors.Amber) },
-                            onClick = {
-                                showSubMenu = false
-                                secondarySubPicker.launch(arrayOf("*/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (state.showFurigana) "Ocultar Furigana" else "Mostrar Furigana",
-                                    color = KotoColors.TextPrimary
-                                )
-                            },
-                            onClick = {
-                                showSubMenu = false
-                                viewModel.toggleFurigana()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                val modeName = when (state.secondaryMode) {
-                                    SecondarySubMode.VISIBLE -> "Visível"
-                                    SecondarySubMode.BLURRED -> "Borrada"
-                                    SecondarySubMode.HIDDEN -> "Oculta"
-                                }
-                                Text("Legenda 2ª: $modeName", color = KotoColors.TextPrimary)
-                            },
-                            onClick = {
-                                showSubMenu = false
-                                viewModel.cycleSecondaryMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Ajustar sincronia (offset ms)", color = KotoColors.TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Timer, null, tint = KotoColors.Matcha) },
-                            onClick = {
-                                showSubMenu = false
-                                viewModel.setShowOffsetSheet(!state.showOffsetSheet)
-                            }
+                // Seletor de faixa de Áudio
+                if (state.sourceType == MediaSourceType.LOCAL || state.sourceType == MediaSourceType.STREAM) {
+                    IconButton(onClick = {
+                        trackDialogInitialTab = 0
+                        viewModel.setShowTrackDialog(true)
+                        bumpInteraction()
+                    }) {
+                        Icon(
+                            Icons.Default.Audiotrack,
+                            contentDescription = "Faixa de áudio",
+                            tint = if (state.audioTracks.size > 1) KotoColors.Amber else Color.White
                         )
                     }
                 }
 
+                // Seletor de Legendas (embutidas + externas .srt/.ass/.vtt)
+                IconButton(onClick = {
+                    trackDialogInitialTab = 1
+                    viewModel.setShowTrackDialog(true)
+                    bumpInteraction()
+                }) {
+                    Icon(
+                        Icons.Default.ClosedCaption,
+                        contentDescription = "Legendas",
+                        tint = if (state.primarySubDisabled) KotoColors.TextMuted else Color.White
+                    )
+                }
+
                 // Velocidade
                 Box {
-                    IconButton(onClick = { showSpeedMenu = true }) {
-                        Icon(Icons.Default.Speed, contentDescription = "Velocidade", tint = Color.White)
+                    IconButton(onClick = {
+                        showSpeedMenu = true
+                        bumpInteraction()
+                    }) {
+                        if (state.playbackSpeed != 1.0f) {
+                            Text(
+                                text = "${state.playbackSpeed}x",
+                                color = KotoColors.Vermilion,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Icon(Icons.Default.Speed, contentDescription = "Velocidade", tint = Color.White)
+                        }
                     }
                     DropdownMenu(
                         expanded = showSpeedMenu,
                         onDismissRequest = { showSpeedMenu = false },
                         containerColor = KotoColors.InkCard
                     ) {
-                        listOf(0.5f, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f).forEach { sp ->
+                        listOf(0.5f, 0.75f, 0.85f, 1.0f, 1.15f, 1.25f, 1.5f, 2.0f).forEach { sp ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -491,28 +1047,183 @@ fun PlayerScreen(
                                 onClick = {
                                     showSpeedMenu = false
                                     viewModel.setPlaybackSpeed(sp)
+                                    bumpInteraction()
                                 }
                             )
                         }
                     }
                 }
 
-                // Transcript
-                IconButton(onClick = { viewModel.setShowTranscript(!state.showTranscript) }) {
+                // Transcrição
+                IconButton(onClick = {
+                    viewModel.setShowTranscript(!state.showTranscript)
+                    bumpInteraction()
+                }) {
                     Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Transcrição", tint = Color.White)
+                }
+
+                // Mais opções (⋮)
+                Box {
+                    IconButton(onClick = {
+                        showMoreMenu = true
+                        bumpInteraction()
+                    }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Mais opções", tint = Color.White)
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = KotoColors.InkCard
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Importar legenda JP (SRT/ASS/VTT)", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Subtitles, null, tint = KotoColors.Vermilion) },
+                            onClick = {
+                                showMoreMenu = false
+                                primarySubPicker.launch(arrayOf("*/*"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Importar 2ª legenda (PT/EN)", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Translate, null, tint = KotoColors.Amber) },
+                            onClick = {
+                                showMoreMenu = false
+                                secondarySubPicker.launch(arrayOf("*/*"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                val modeName = when (state.secondaryMode) {
+                                    SecondarySubMode.VISIBLE -> "Visível"
+                                    SecondarySubMode.BLURRED -> "Borrada"
+                                    SecondarySubMode.HIDDEN -> "Oculta"
+                                }
+                                Text("2ª legenda: $modeName", color = KotoColors.TextPrimary)
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.cycleSecondaryMode()
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sincronia da legenda (offset ms)", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Timer, null, tint = KotoColors.Matcha) },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.setShowOffsetSheet(!state.showOffsetSheet)
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Proporção: ${state.resizeMode.label}", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.AspectRatio, null, tint = KotoColors.Indigo) },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.cycleResizeMode()
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Girar tela", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.ScreenRotation, null, tint = KotoColors.TextSecondary) },
+                            onClick = {
+                                showMoreMenu = false
+                                toggleOrientation()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Janela flutuante (PiP)", color = KotoColors.TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, null, tint = KotoColors.TextSecondary) },
+                            onClick = {
+                                showMoreMenu = false
+                                enterPip()
+                            }
+                        )
+                    }
                 }
             }
         }
 
-        // Toast flutuante de status
+        // 7) Botões centrais grandes (-10s | Play/Pause | +10s)
         AnimatedVisibility(
-            visible = state.statusMessage != null,
+            visible = controlsVisible && !state.showTrackDialog && !state.showTranscript,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .clickable {
+                            triggerDoubleTapSeek(-1)
+                            bumpInteraction()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Replay10,
+                        contentDescription = "Voltar 10 segundos",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(CircleShape)
+                        .background(KotoColors.Vermilion.copy(alpha = 0.94f))
+                        .clickable {
+                            viewModel.togglePlayPause()
+                            bumpInteraction()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .clickable {
+                            triggerDoubleTapSeek(1)
+                            bumpInteraction()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Forward10,
+                        contentDescription = "Avançar 10 segundos",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+        }
+
+        // 8) Toast flutuante de status
+        AnimatedVisibility(
+            visible = state.statusMessage != null && gestureHudKind == 0,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 60.dp)
+                .displayCutoutPadding()
+                .padding(top = 56.dp)
         ) {
             Surface(
                 color = KotoColors.InkCard.copy(alpha = 0.94f),
@@ -527,40 +1238,42 @@ fun PlayerScreen(
             }
         }
 
-        // Legendas interativas clicáveis (sobe automaticamente quando controles ou popup abrem)
+        // 9) Legendas interativas clicáveis (sobe automaticamente quando controles ou popup abrem)
         val bottomPadding = when {
-            state.lookupResponse != null -> 392.dp
-            state.showControls -> 132.dp
-            else -> 28.dp
+            state.lookupResponse != null -> if (isLandscape) 224.dp else 390.dp
+            controlsVisible -> 114.dp
+            else -> 18.dp
         }
         InteractiveSubtitleBar(
             tokens = state.activeTokens,
             rawText = viewModel.currentPrimarySubtitleText(),
             secondaryText = state.activeSecondaryText,
             showFurigana = state.showFurigana,
-            fontSizeSp = settings.subtitleFontSizeSp,
-            secondaryFontSizeSp = settings.secondaryFontSizeSp,
-            bgOpacity = settings.subtitleBgOpacity,
+            fontSizeSp = playerSettings.subtitleFontSizeSp,
+            secondaryFontSizeSp = playerSettings.secondaryFontSizeSp,
+            bgOpacity = playerSettings.subtitleBgOpacity,
             secondaryMode = state.secondaryMode,
             secondaryRevealed = state.secondaryRevealedForCue,
             selectedRange = state.selectedRange,
             onTokenClick = { token -> viewModel.lookupToken(token) },
-            onRevealSecondary = { viewModel.revealSecondaryCue() },
+            onRevealSecondary = {
+                if (!state.isLocked) viewModel.revealSecondaryCue()
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(bottom = bottomPadding)
         )
 
-        // Barra rápida de Offset (sincronia de legenda em ms)
+        // 10) Barra rápida de Offset (sincronia de legenda em ms)
         AnimatedVisibility(
-            visible = state.showOffsetSheet && state.lookupResponse == null,
+            visible = state.showOffsetSheet && state.lookupResponse == null && !state.isLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 60.dp, end = 12.dp)
+                .displayCutoutPadding()
+                .padding(top = 58.dp, end = 12.dp)
         ) {
             Surface(
                 color = KotoColors.InkSurface.copy(alpha = 0.96f),
@@ -571,26 +1284,37 @@ fun PlayerScreen(
                     modifier = Modifier.padding(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "Offset: ${if (state.subtitleOffsetMs >= 0) "+" else ""}${state.subtitleOffsetMs} ms",
-                        color = KotoColors.Amber,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Offset: ${if (state.subtitleOffsetMs >= 0) "+" else ""}${state.subtitleOffsetMs} ms",
+                            color = KotoColors.Amber,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Fechar offset",
+                            tint = KotoColors.TextSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { viewModel.setShowOffsetSheet(false) }
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TextButton(onClick = { viewModel.adjustOffset(-500) }) { Text("-0.5s") }
-                        TextButton(onClick = { viewModel.adjustOffset(-100) }) { Text("-0.1s") }
-                        TextButton(onClick = { viewModel.resetOffset() }) { Text("0") }
-                        TextButton(onClick = { viewModel.adjustOffset(100) }) { Text("+0.1s") }
-                        TextButton(onClick = { viewModel.adjustOffset(500) }) { Text("+0.5s") }
+                        TextButton(onClick = { viewModel.adjustOffset(-500); bumpInteraction() }) { Text("-0.5s") }
+                        TextButton(onClick = { viewModel.adjustOffset(-100); bumpInteraction() }) { Text("-0.1s") }
+                        TextButton(onClick = { viewModel.resetOffset(); bumpInteraction() }) { Text("0") }
+                        TextButton(onClick = { viewModel.adjustOffset(100); bumpInteraction() }) { Text("+0.1s") }
+                        TextButton(onClick = { viewModel.adjustOffset(500); bumpInteraction() }) { Text("+0.5s") }
                     }
                 }
             }
         }
 
-        // Controles inferiores estilo jidoujisho (Fala anterior / Repetir / Play / Próxima / Auto-Pause / Loop)
+        // 11) Controles inferiores (Seekbar suave + botões de imersão e player básico)
         AnimatedVisibility(
-            visible = state.showControls && state.lookupResponse == null,
+            visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -600,26 +1324,40 @@ fun PlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .displayCutoutPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                // Seekbar + timestamps
                 val dur = state.durationMs.coerceAtLeast(1L)
+                val sliderVal = if (isSeeking) {
+                    seekPreviewFraction
+                } else {
+                    (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+                val displayPosMs = if (isSeeking) (seekPreviewFraction * dur).toLong() else state.positionMs
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = formatTimestamp(state.positionMs),
+                        text = formatTimestamp(displayPosMs),
                         color = KotoColors.TextPrimary,
-                        fontSize = 11.5.sp
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                     Slider(
-                        value = (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                        value = sliderVal,
                         onValueChange = { frac ->
-                            val target = (frac * dur).toLong()
+                            isSeeking = true
+                            seekPreviewFraction = frac
+                            bumpInteraction()
+                        },
+                        onValueChangeFinished = {
+                            val target = (seekPreviewFraction * dur).toLong()
                             viewModel.onCommandSeek?.invoke(target)
-                            viewModel.onPlaybackTick(target, state.durationMs)
+                            viewModel.onPlaybackTick(target, state.durationMs, forceRefresh = true)
+                            isSeeking = false
+                            bumpInteraction()
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = KotoColors.Vermilion,
@@ -631,74 +1369,150 @@ fun PlayerScreen(
                             .padding(horizontal = 8.dp)
                     )
                     Text(
-                        text = formatTimestamp(state.durationMs),
+                        text = if (state.showRemainingTime && state.durationMs > 0L) {
+                            "-${formatTimestamp((state.durationMs - displayPosMs).coerceAtLeast(0L))}"
+                        } else {
+                            formatTimestamp(state.durationMs)
+                        },
                         color = KotoColors.TextSecondary,
-                        fontSize = 11.5.sp
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                viewModel.toggleRemainingTime()
+                                bumpInteraction()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
 
-                // Botões principais de imersão
+                // Fileira de controles (rolável em telas estreitas)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    CompactIconPill(
+                        icon = Icons.Default.Lock,
+                        label = "Travar",
+                        active = false,
+                        onClick = { viewModel.toggleLock() }
+                    )
+                    IconButton(
+                        onClick = { viewModel.jumpRelativeCue(-1); bumpInteraction() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Fala anterior", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { viewModel.jumpRelativeCue(0); bumpInteraction() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Default.Replay, contentDescription = "Repetir fala", tint = KotoColors.Amber)
+                    }
+                    IconButton(
+                        onClick = { viewModel.jumpRelativeCue(1); bumpInteraction() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "Próxima fala", tint = Color.White)
+                    }
                     TogglePill(
                         label = "AutoP",
                         active = state.autoPauseEnabled,
-                        onClick = { viewModel.toggleAutoPause() }
+                        onClick = { viewModel.toggleAutoPause(); bumpInteraction() }
                     )
-                    IconButton(onClick = { viewModel.jumpRelativeCue(-1) }) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "Fala anterior", tint = Color.White)
-                    }
-                    IconButton(onClick = { viewModel.jumpRelativeCue(0) }) {
-                        Icon(Icons.Default.Replay, contentDescription = "Repetir fala", tint = KotoColors.Amber)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(KotoColors.Vermilion)
-                            .clickable {
-                                if (state.isPlaying) viewModel.onCommandPause?.invoke()
-                                else viewModel.onCommandPlay?.invoke()
-                            },
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = { viewModel.toggleLoopCue(); bumpInteraction() },
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    IconButton(onClick = { viewModel.jumpRelativeCue(1) }) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Próxima fala", tint = Color.White)
-                    }
-                    IconButton(onClick = { viewModel.toggleLoopCue() }) {
                         Icon(
                             Icons.Default.Repeat,
                             contentDescription = "Loop da frase",
-                            tint = if (state.loopCurrentCue) KotoColors.Matcha else Color.White.copy(alpha = 0.7f)
+                            tint = if (state.loopCurrentCue) KotoColors.Matcha else Color.White.copy(alpha = 0.78f)
                         )
                     }
                     TogglePill(
                         label = "ふり",
                         active = state.showFurigana,
-                        onClick = { viewModel.toggleFurigana() }
+                        onClick = { viewModel.toggleFurigana(); bumpInteraction() }
+                    )
+                    IconButton(
+                        onClick = { viewModel.toggleMute(); bumpInteraction() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (state.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Silenciar",
+                            tint = if (state.isMuted) KotoColors.Vermilion else Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                    CompactIconPill(
+                        icon = Icons.Default.AspectRatio,
+                        label = state.resizeMode.label,
+                        active = state.resizeMode != VideoResizeMode.FIT,
+                        onClick = { viewModel.cycleResizeMode(); bumpInteraction() }
+                    )
+                    CompactIconPill(
+                        icon = Icons.Default.ScreenRotation,
+                        label = "Girar",
+                        active = false,
+                        onClick = toggleOrientation
                     )
                 }
             }
         }
 
-        // Popup do Dicionário Yomitan (estilo jidoujisho)
+        // 12) Botão discreto para desbloquear tela quando travada
+        AnimatedVisibility(
+            visible = state.isLocked && showUnlockButton,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .displayCutoutPadding()
+                .padding(20.dp)
+        ) {
+            Surface(
+                color = Color(0xFF0E1118).copy(alpha = 0.90f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .border(1.dp, KotoColors.Vermilion.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                    .clickable {
+                        viewModel.toggleLock()
+                        bumpInteraction()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.LockOpen,
+                        contentDescription = "Desbloquear",
+                        tint = KotoColors.Vermilion,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Desbloquear",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 13) Popup do Dicionário Yomitan (estilo jidoujisho)
         AnimatedVisibility(
             visible = state.lookupResponse != null,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .displayCutoutPadding()
         ) {
             state.lookupResponse?.let { resp ->
                 DictionaryPopupCard(
@@ -709,20 +1523,20 @@ fun PlayerScreen(
                     onSpeak = { text ->
                         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "koto_tts")
                     },
-                    onDismiss = { viewModel.dismissLookup() }
+                    onDismiss = { viewModel.dismissLookup() },
+                    modifier = if (isLandscape) Modifier.heightIn(max = 216.dp) else Modifier
                 )
             }
         }
 
-        // Gaveta lateral de transcrição
+        // 14) Gaveta lateral de transcrição
         AnimatedVisibility(
             visible = state.showTranscript,
             enter = slideInHorizontally { it },
             exit = slideOutHorizontally { it },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .displayCutoutPadding()
         ) {
             TranscriptDrawer(
                 cues = state.primaryTrack?.cues.orEmpty(),
@@ -735,6 +1549,432 @@ fun PlayerScreen(
                 onClose = { viewModel.setShowTranscript(false) }
             )
         }
+
+        // 15) Painel modal de seleção de faixas de Áudio e Legendas (embutidas + externas)
+        AnimatedVisibility(
+            visible = state.showTrackDialog,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            TrackSelectorOverlay(
+                initialTab = trackDialogInitialTab,
+                sourceType = state.sourceType,
+                audioTracks = state.audioTracks,
+                embeddedSubTracks = state.embeddedSubTracks,
+                externalPrimary = state.primaryTrack,
+                externalSecondary = state.secondaryTrack,
+                useEmbeddedPrimary = state.useEmbeddedPrimarySub,
+                primaryDisabled = state.primarySubDisabled,
+                secondaryMode = state.secondaryMode,
+                onSelectAudio = {
+                    viewModel.selectAudioTrack(it)
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                },
+                onSelectEmbeddedSub = {
+                    viewModel.selectEmbeddedSubtitleTrack(it)
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                },
+                onSelectExternalPrimary = {
+                    viewModel.selectExternalPrimarySubtitle()
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                },
+                onDisablePrimarySub = {
+                    viewModel.disablePrimarySubtitle()
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                },
+                onImportPrimarySub = {
+                    viewModel.setShowTrackDialog(false)
+                    primarySubPicker.launch(arrayOf("*/*"))
+                },
+                onImportSecondarySub = {
+                    viewModel.setShowTrackDialog(false)
+                    secondarySubPicker.launch(arrayOf("*/*"))
+                },
+                onClearSecondarySub = {
+                    viewModel.clearSecondarySubtitle()
+                },
+                onCycleSecondaryMode = {
+                    viewModel.cycleSecondaryMode()
+                },
+                onDismiss = {
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackSelectorOverlay(
+    initialTab: Int,
+    sourceType: MediaSourceType,
+    audioTracks: List<EmbeddedTrackOption>,
+    embeddedSubTracks: List<EmbeddedTrackOption>,
+    externalPrimary: SubtitleTrackData?,
+    externalSecondary: SubtitleTrackData?,
+    useEmbeddedPrimary: Boolean,
+    primaryDisabled: Boolean,
+    secondaryMode: SecondarySubMode,
+    onSelectAudio: (EmbeddedTrackOption) -> Unit,
+    onSelectEmbeddedSub: (EmbeddedTrackOption) -> Unit,
+    onSelectExternalPrimary: () -> Unit,
+    onDisablePrimarySub: () -> Unit,
+    onImportPrimarySub: () -> Unit,
+    onImportSecondarySub: () -> Unit,
+    onClearSecondarySub: () -> Unit,
+    onCycleSecondaryMode: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .displayCutoutPadding()
+            .padding(16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = KotoColors.InkSurface,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 500.dp)
+                .heightIn(max = 430.dp)
+                .border(1.dp, KotoColors.InkBorder, RoundedCornerShape(18.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { /* consome clique interno */ }
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Cabeçalho + abas
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KotoColors.InkCard)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Áudio e Legendas",
+                        color = KotoColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = KotoColors.TextSecondary)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TrackTabButton(
+                        icon = Icons.Default.Audiotrack,
+                        label = "Áudio (${audioTracks.size})",
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    val totalSubs = embeddedSubTracks.size + (if (externalPrimary != null) 1 else 0)
+                    TrackTabButton(
+                        icon = Icons.Default.ClosedCaption,
+                        label = "Legendas ($totalSubs)",
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                HorizontalDivider(color = KotoColors.InkBorder, thickness = 0.8.dp)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (activeTab == 0) {
+                        if (sourceType == MediaSourceType.YOUTUBE || sourceType == MediaSourceType.DEMO) {
+                            Text(
+                                text = if (sourceType == MediaSourceType.YOUTUBE) {
+                                    "A troca de faixa de áudio só está disponível para vídeos locais (MKV/MP4) e streams diretos (HLS/DASH)."
+                                } else {
+                                    "O modo Demo offline não possui faixa de áudio. Abra um vídeo local (.mkv/.mp4) para trocar o idioma do áudio."
+                                },
+                                color = KotoColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        } else if (audioTracks.isEmpty()) {
+                            Text(
+                                text = "Nenhuma faixa de áudio detectada neste arquivo.",
+                                color = KotoColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        } else {
+                            audioTracks.forEach { track ->
+                                TrackOptionRow(
+                                    title = track.label,
+                                    subtitle = buildString {
+                                        if (track.details.isNotBlank()) append(track.details)
+                                        if (!track.isSupported) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("codec não suportado")
+                                        }
+                                    },
+                                    selected = track.isSelected,
+                                    enabled = track.isSupported,
+                                    onClick = { onSelectAudio(track) }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "LEGENDA PRINCIPAL (INTERATIVA)",
+                            color = KotoColors.Amber,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+
+                        TrackOptionRow(
+                            title = "Desativada",
+                            subtitle = "Não exibir legenda principal",
+                            selected = primaryDisabled,
+                            enabled = true,
+                            onClick = onDisablePrimarySub
+                        )
+
+                        if (externalPrimary != null) {
+                            TrackOptionRow(
+                                title = externalPrimary.name,
+                                subtitle = "Arquivo externo (${externalPrimary.format.name}) • ${externalPrimary.cues.size} falas • clicável",
+                                selected = !primaryDisabled && !useEmbeddedPrimary,
+                                enabled = true,
+                                onClick = onSelectExternalPrimary
+                            )
+                        }
+
+                        if (embeddedSubTracks.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "FAIXAS EMBUTIDAS NO VÍDEO",
+                                color = KotoColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                            val showingEmbedded = !primaryDisabled && (externalPrimary == null || useEmbeddedPrimary)
+                            embeddedSubTracks.forEach { track ->
+                                TrackOptionRow(
+                                    title = track.label,
+                                    subtitle = buildString {
+                                        if (track.details.isNotBlank()) append(track.details)
+                                        if (isNotEmpty()) append(" • ")
+                                        append(if (track.isImageSubtitle) "imagem (não clicável)" else "texto clicável")
+                                        if (!track.isSupported) append(" • não suportada")
+                                    },
+                                    selected = showingEmbedded && track.isSelected,
+                                    enabled = track.isSupported,
+                                    onClick = { onSelectEmbeddedSub(track) }
+                                )
+                            }
+                        } else if (sourceType == MediaSourceType.LOCAL || sourceType == MediaSourceType.STREAM) {
+                            Text(
+                                text = "Este vídeo não tem faixas de legenda embutidas. Você pode importar um arquivo abaixo.",
+                                color = KotoColors.TextMuted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onImportPrimarySub,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Subtitles, null, tint = KotoColors.Vermilion, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Importar legenda JP (.srt / .ass / .vtt)", color = KotoColors.TextPrimary, fontSize = 13.sp)
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = KotoColors.InkBorder, thickness = 0.8.dp)
+                        Spacer(Modifier.height(2.dp))
+
+                        Text(
+                            text = "2ª LEGENDA (TRADUÇÃO PT / EN)",
+                            color = KotoColors.Amber,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+
+                        if (externalSecondary != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(KotoColors.InkCard)
+                                    .border(1.dp, KotoColors.InkBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = externalSecondary.name,
+                                        color = KotoColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val modeLabel = when (secondaryMode) {
+                                        SecondarySubMode.VISIBLE -> "Visível"
+                                        SecondarySubMode.BLURRED -> "Borrada (toque p/ revelar)"
+                                        SecondarySubMode.HIDDEN -> "Oculta"
+                                    }
+                                    Text(
+                                        text = "${externalSecondary.cues.size} falas • Modo: $modeLabel",
+                                        color = KotoColors.TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                TextButton(onClick = onCycleSecondaryMode) {
+                                    Text("Modo", color = KotoColors.Amber, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = onClearSecondarySub, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remover", tint = KotoColors.TextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onImportSecondarySub,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Translate, null, tint = KotoColors.Amber, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (externalSecondary != null) "Trocar 2ª legenda (.srt / .ass / .vtt)" else "Importar 2ª legenda (.srt / .ass / .vtt)",
+                                color = KotoColors.TextPrimary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackTabButton(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) KotoColors.Vermilion else KotoColors.InkCard)
+            .border(1.dp, if (selected) KotoColors.Vermilion else KotoColors.InkBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (selected) Color.White else KotoColors.TextSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = if (selected) Color.White else KotoColors.TextSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun TrackOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) KotoColors.VermilionDim else KotoColors.InkCard)
+            .border(
+                1.dp,
+                if (selected) KotoColors.Vermilion else KotoColors.InkBorder,
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = when {
+                    !enabled -> KotoColors.TextMuted
+                    selected -> Color.White
+                    else -> KotoColors.TextPrimary
+                },
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = if (selected) Color(0xFFFFD4D2) else KotoColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Default.Check,
+                contentDescription = "Selecionada",
+                tint = KotoColors.Vermilion,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
@@ -743,15 +1983,46 @@ private fun TogglePill(label: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (active) KotoColors.Vermilion.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.1f))
+            .background(if (active) KotoColors.Vermilion.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.12f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            color = if (active) KotoColors.Vermilion else Color.White.copy(alpha = 0.85f),
+            color = if (active) KotoColors.Vermilion else Color.White.copy(alpha = 0.88f),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun CompactIconPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (active) KotoColors.Amber.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) KotoColors.Amber else Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) KotoColors.Amber else Color.White.copy(alpha = 0.88f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }
@@ -762,7 +2033,7 @@ private fun DemoSceneBackdrop(positionMs: Long) {
     val (sceneTitle, sceneSub, colors) = when {
         sec < 18 -> Triple(
             "第一幕 • 東京駅（夕暮れ）",
-            "Estação de trem ao pôr do sol — toque em qualquer palavra abaixo!",
+            "Estação de trem ao pôr do sol — toque 2x nas laterais p/ ±10s!",
             listOf(Color(0xFF1F1638), Color(0xFF6B2D5C), Color(0xFFD96B43), Color(0xFF1A1423))
         )
         sec < 36 -> Triple(
@@ -772,7 +2043,7 @@ private fun DemoSceneBackdrop(positionMs: Long) {
         )
         sec < 50 -> Triple(
             "第三幕 • 京都の喫茶店",
-            "Café tranquilo em Kyoto — toque na legenda borrada para revelar o PT",
+            "Café tranquilo em Kyoto — arraste na esq. (brilho) ou dir. (volume)",
             listOf(Color(0xFF1E130C), Color(0xFF422818), Color(0xFF2A1A12), Color(0xFF0F0A07))
         )
         else -> Triple(
@@ -813,6 +2084,147 @@ private fun DemoSceneBackdrop(positionMs: Long) {
             )
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractEmbeddedTracks(tracks: Tracks): Pair<List<EmbeddedTrackOption>, List<EmbeddedTrackOption>> {
+    val audio = mutableListOf<EmbeddedTrackOption>()
+    val text = mutableListOf<EmbeddedTrackOption>()
+    val ptBr = Locale("pt", "BR")
+
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        when (group.type) {
+            C.TRACK_TYPE_AUDIO -> {
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    val langDisplay = formatLanguageName(fmt.language, ptBr)
+                    val rawLabel = fmt.label?.trim().orEmpty()
+                    val title = when {
+                        rawLabel.isNotEmpty() && langDisplay.isNotEmpty() &&
+                            !rawLabel.contains(langDisplay, ignoreCase = true) -> "$langDisplay — $rawLabel"
+                        rawLabel.isNotEmpty() -> rawLabel
+                        langDisplay.isNotEmpty() -> "$langDisplay (Áudio ${audio.size + 1})"
+                        else -> "Faixa de áudio ${audio.size + 1}"
+                    }
+                    val details = buildAudioDetails(fmt)
+                    audio.add(
+                        EmbeddedTrackOption(
+                            groupIndex = groupIdx,
+                            trackIndex = i,
+                            label = title,
+                            language = langDisplay.ifBlank { fmt.language.orEmpty() },
+                            details = details,
+                            isSelected = group.isTrackSelected(i),
+                            isSupported = group.isTrackSupported(i)
+                        )
+                    )
+                }
+            }
+            C.TRACK_TYPE_TEXT -> {
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    val langDisplay = formatLanguageName(fmt.language, ptBr)
+                    val rawLabel = fmt.label?.trim().orEmpty()
+                    val title = when {
+                        rawLabel.isNotEmpty() && langDisplay.isNotEmpty() &&
+                            !rawLabel.contains(langDisplay, ignoreCase = true) -> "$langDisplay — $rawLabel"
+                        rawLabel.isNotEmpty() -> rawLabel
+                        langDisplay.isNotEmpty() -> "$langDisplay (Legenda ${text.size + 1})"
+                        else -> "Legenda ${text.size + 1}"
+                    }
+                    val mime = (fmt.sampleMimeType ?: fmt.containerMimeType).orEmpty().lowercase()
+                    val isImg = mime.contains("pgs") || mime.contains("vobsub") || mime.contains("dvbsubs")
+                    val codecLabel = when {
+                        mime.contains("subrip") -> "SRT"
+                        mime.contains("x-ssa") || mime.contains("ass") -> "ASS/SSA"
+                        mime.contains("vtt") -> "WebVTT"
+                        mime.contains("ttml") -> "TTML"
+                        mime.contains("tx3g") -> "TX3G"
+                        mime.contains("pgs") -> "PGS"
+                        mime.contains("vobsub") -> "VobSub"
+                        mime.contains("dvbsubs") -> "DVB"
+                        mime.contains("cea-608") || mime.contains("cea-708") -> "CC"
+                        else -> fmt.codecs?.uppercase().orEmpty()
+                    }
+                    text.add(
+                        EmbeddedTrackOption(
+                            groupIndex = groupIdx,
+                            trackIndex = i,
+                            label = title,
+                            language = langDisplay.ifBlank { fmt.language.orEmpty() },
+                            details = codecLabel,
+                            isSelected = group.isTrackSelected(i),
+                            isSupported = group.isTrackSupported(i),
+                            isImageSubtitle = isImg
+                        )
+                    )
+                }
+            }
+        }
+    }
+    return audio to text
+}
+
+private fun formatLanguageName(code: String?, displayLocale: Locale): String {
+    if (code.isNullOrBlank() || code.equals("und", ignoreCase = true)) return ""
+    val normalized = when (code.lowercase()) {
+        "jpn" -> "ja"
+        "por" -> "pt"
+        "eng" -> "en"
+        "spa" -> "es"
+        "fra", "fre" -> "fr"
+        "deu", "ger" -> "de"
+        "ita" -> "it"
+        "kor" -> "ko"
+        "zho", "chi" -> "zh"
+        "rus" -> "ru"
+        else -> code
+    }
+    val loc = Locale.forLanguageTag(normalized)
+    val name = loc.getDisplayLanguage(displayLocale)
+    return if (name.isBlank() || name.equals("und", ignoreCase = true)) {
+        code.uppercase()
+    } else {
+        name.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(displayLocale) else ch.toString() }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildAudioDetails(fmt: Format): String {
+    val parts = mutableListOf<String>()
+    val mime = fmt.sampleMimeType.orEmpty().lowercase()
+    val codec = when {
+        mime.contains("mp4a") || mime.contains("aac") -> "AAC"
+        mime.contains("eac3") -> "E-AC-3"
+        mime.contains("ac3") -> "AC-3"
+        mime.contains("opus") -> "Opus"
+        mime.contains("vorbis") -> "Vorbis"
+        mime.contains("flac") -> "FLAC"
+        mime.contains("mpeg") -> "MP3"
+        mime.contains("vnd.dts") || mime.contains("dts") -> "DTS"
+        mime.contains("truehd") -> "TrueHD"
+        mime.contains("raw") -> "PCM"
+        else -> fmt.codecs?.substringBefore('.')?.uppercase().orEmpty()
+    }
+    if (codec.isNotBlank()) parts.add(codec)
+    val ch = when (fmt.channelCount) {
+        1 -> "Mono"
+        2 -> "2.0"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> if (fmt.channelCount > 0) "${fmt.channelCount}ch" else ""
+    }
+    if (ch.isNotBlank()) parts.add(ch)
+    if (fmt.bitrate > 0) {
+        parts.add("${fmt.bitrate / 1000} kbps")
+    }
+    return parts.joinToString(" • ")
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private class YouTubeBridge(
