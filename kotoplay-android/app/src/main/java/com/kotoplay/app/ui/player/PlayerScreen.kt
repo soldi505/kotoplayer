@@ -15,8 +15,10 @@ import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -144,15 +146,20 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.kotoplay.app.KotoPlayApp
 import com.kotoplay.app.data.preferences.SecondarySubMode
 import com.kotoplay.app.data.subtitle.SubtitleTrackData
 import com.kotoplay.app.data.subtitle.formatTimestamp
 import com.kotoplay.app.domain.japanese.YouTubeUrlUtils
 import com.kotoplay.app.ui.theme.KotoColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -181,7 +188,10 @@ fun PlayerScreen(
 
     // Controle de auto-ocultar HUD após inatividade
     var interactionNonce by remember { mutableIntStateOf(0) }
-    val bumpInteraction: () -> Unit = remember { { interactionNonce += 1 } }
+    val bumpInteraction: () -> Unit = remember {
+        { interactionNonce += 1 }
+    }
+
     // Seekbar suave durante arraste
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewFraction by remember { mutableFloatStateOf(0f) }
@@ -201,16 +211,49 @@ fun PlayerScreen(
     var showUnlockButton by remember { mutableStateOf(false) }
     var unlockHintTrigger by remember { mutableIntStateOf(0) }
 
-    // === Tela cheia imersiva real (oculta barra de notificações e navegação + mantém tela acesa) ===
-    val hideSystemBars = remember(context) {
-        {
+    // === Tela cheia imersiva real + iniciar em paisagem + manter tela acesa (respeitando Ajustes) ===
+    val latestImmersive by rememberUpdatedState(playerSettings.immersiveFullscreen)
+
+    val applySystemBars: (Boolean) -> Unit = remember(context) {
+        { hide ->
             val window = context.findActivity()?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
+                if (hide) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
             }
+        }
+    }
+
+    val hideSystemBars: () -> Unit = remember(applySystemBars) {
+        {
+            if (latestImmersive) {
+                applySystemBars(true)
+            }
+        }
+    }
+
+    // Inicia em modo paisagem lendo o valor real do DataStore (evita girar se o usuário desativou)
+    LaunchedEffect(request.sourceUri, request.sourceType) {
+        val persisted = (context.applicationContext as KotoPlayApp).playerPreferences.settingsFlow.first()
+        if (persisted.startInLandscape) {
+            context.findActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    // Reage dinamicamente às chaves de tela cheia e manter tela acesa
+    LaunchedEffect(playerSettings.immersiveFullscreen, playerSettings.keepScreenOn) {
+        val window = context.findActivity()?.window ?: return@LaunchedEffect
+        applySystemBars(playerSettings.immersiveFullscreen)
+        if (playerSettings.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -225,7 +268,9 @@ fun PlayerScreen(
 
         if (window != null) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (playerSettings.keepScreenOn) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 window.attributes = window.attributes.apply {
                     layoutInDisplayCutoutMode =
@@ -375,8 +420,9 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-ocultar controles após 4s durante reprodução ativa
+    // Auto-ocultar controles após 4s durante reprodução ativa (se ativado nos Ajustes)
     LaunchedEffect(
+        playerSettings.autoHideControls,
         state.showControls,
         state.isPlaying,
         state.lookupResponse,
@@ -388,7 +434,8 @@ fun PlayerScreen(
         isSeeking,
         interactionNonce
     ) {
-        if (state.showControls &&
+        if (playerSettings.autoHideControls &&
+            state.showControls &&
             state.isPlaying &&
             state.lookupResponse == null &&
             !state.showTrackDialog &&
@@ -403,37 +450,50 @@ fun PlayerScreen(
         }
     }
 
-    // Helper para disparar busca relativa ±10s com overlay animado
-    val triggerDoubleTapSeek = { side: Int ->
-        val deltaMs = if (side < 0) -10_000L else 10_000L
+    // Helper para disparar busca relativa ±Xs com overlay animado
+    val seekStepSec = playerSettings.doubleTapSeekSeconds.coerceIn(3, 60)
+    val triggerDoubleTapSeek: (Int) -> Unit = { side ->
+        val deltaMs = (if (side < 0) -seekStepSec else seekStepSec) * 1000L
         viewModel.seekRelativeMs(deltaMs)
         if (seekFeedbackSide == side) {
-            seekFeedbackAccumSec += 10
+            seekFeedbackAccumSec += seekStepSec
         } else {
             seekFeedbackSide = side
-            seekFeedbackAccumSec = 10
+            seekFeedbackAccumSec = seekStepSec
         }
-        seekFeedbackTrigger++
+        seekFeedbackTrigger += 1
     }
 
-    // === Engine 1: Media3 ExoPlayer (LOCAL / STREAM) ===
-    val exoPlayer = remember(request.sourceUri, request.sourceType) {
+    // === Engine 1: Media3 ExoPlayer (LOCAL / STREAM / Jellyfin) ===
+    val exoPlayer = remember(request.sourceUri, request.sourceType, request.customHeaders) {
         if (request.sourceType == MediaSourceType.LOCAL || request.sourceType == MediaSourceType.STREAM) {
             val audioAttrs = AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
-            ExoPlayer.Builder(context)
+            val builder = ExoPlayer.Builder(context)
                 .setAudioAttributes(audioAttrs, true)
-                .setHandleAudioBecomingNoisy(true)
-                .build()
-                .apply {
-                    setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
-                    prepare()
-                    if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
-                    playWhenReady = true
-                }
+                .setHandleAudioBecomingNoisy(playerSettings.pauseOnAudioNoisy)
+            if (request.customHeaders.isNotEmpty()) {
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setDefaultRequestProperties(request.customHeaders)
+                val dsFactory = DefaultDataSource.Factory(context, httpFactory)
+                builder.setMediaSourceFactory(
+                    DefaultMediaSourceFactory(context).setDataSourceFactory(dsFactory)
+                )
+            }
+            builder.build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
+                prepare()
+                if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
+                playWhenReady = true
+            }
         } else null
+    }
+
+    LaunchedEffect(exoPlayer, playerSettings.pauseOnAudioNoisy) {
+        exoPlayer?.setHandleAudioBecomingNoisy(playerSettings.pauseOnAudioNoisy)
     }
 
     DisposableEffect(exoPlayer) {
@@ -558,10 +618,12 @@ fun PlayerScreen(
     // Estados atualizados para gestos dentro de pointerInput
     val latestIsLocked by rememberUpdatedState(state.isLocked)
     val latestHasLookup by rememberUpdatedState(state.lookupResponse != null)
+    val latestDoubleTapEnabled by rememberUpdatedState(playerSettings.doubleTapSeekEnabled)
+    val latestVerticalGesturesEnabled by rememberUpdatedState(playerSettings.verticalGesturesEnabled)
     val latestTriggerSeek by rememberUpdatedState(triggerDoubleTapSeek)
     val edgeGuardPx = with(density) { 48.dp.toPx() }
 
-    val toggleOrientation = {
+    val toggleOrientation: () -> Unit = {
         val activity = context.findActivity()
         if (activity != null) {
             if (isLandscape) {
@@ -575,7 +637,7 @@ fun PlayerScreen(
         bumpInteraction()
     }
 
-    val enterPip = {
+    val enterPip: () -> Unit = {
         val activity = context.findActivity()
         if (activity != null) {
             viewModel.setShowControls(false)
@@ -632,26 +694,71 @@ fun PlayerScreen(
             MediaSourceType.YOUTUBE -> {
                 val videoId = state.youtubeVideoId
                 if (videoId != null) {
+                    val startSec = if (request.resumePositionMs > 0L) {
+                        (request.resumePositionMs / 1000L).toInt()
+                    } else {
+                        YouTubeUrlUtils.extractStartSeconds(request.sourceUri)
+                    }
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
                                 this.settings.javaScriptEnabled = true
                                 this.settings.domStorageEnabled = true
                                 this.settings.mediaPlaybackRequiresUserGesture = false
                                 this.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                this.settings.useWideViewPort = true
+                                this.settings.loadWithOverviewMode = true
+                                this.settings.allowContentAccess = true
+                                runCatching {
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                }
                                 webChromeClient = WebChromeClient()
-                                webViewClient = WebViewClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        req: WebResourceRequest?
+                                    ): Boolean {
+                                        val host = req?.url?.host?.lowercase().orEmpty()
+                                        val allowInline = host.isEmpty() ||
+                                            host.endsWith("youtube.com") ||
+                                            host.endsWith("youtube-nocookie.com") ||
+                                            host.endsWith("googlevideo.com") ||
+                                            host.endsWith("ytimg.com") ||
+                                            host.endsWith("google.com") ||
+                                            host == "com.kotoplay.app"
+                                        return !allowInline
+                                    }
+                                }
                                 addJavascriptInterface(
                                     YouTubeBridge(
-                                        onReadyCb = { dur -> post { viewModel.onPlaybackTick(0L, dur) } },
-                                        onStateCb = { ytState -> post { viewModel.onPlayingChanged(ytState == 1) } },
-                                        onTimeCb = { pos, dur -> post { viewModel.onPlaybackTick(pos, dur) } }
+                                        onReadyCb = { dur ->
+                                            post {
+                                                viewModel.setYoutubeError(null)
+                                                viewModel.onPlaybackTick(startSec * 1000L, dur)
+                                            }
+                                        },
+                                        onStateCb = { ytState ->
+                                            post {
+                                                if (ytState == 1) viewModel.setYoutubeError(null)
+                                                viewModel.onPlayingChanged(ytState == 1)
+                                            }
+                                        },
+                                        onTimeCb = { pos, dur -> post { viewModel.onPlaybackTick(pos, dur) } },
+                                        onErrorCb = { code ->
+                                            post {
+                                                viewModel.onPlayingChanged(false)
+                                                viewModel.setYoutubeError(YouTubeUrlUtils.describeError(code))
+                                            }
+                                        }
                                     ),
                                     "KotoYT"
                                 )
                                 loadDataWithBaseURL(
-                                    "https://www.youtube.com",
-                                    YouTubeUrlUtils.buildEmbedHtml(videoId, (request.resumePositionMs / 1000L).toInt()),
+                                    YouTubeUrlUtils.APP_EMBED_BASE_URL,
+                                    YouTubeUrlUtils.buildEmbedHtml(videoId, startSec),
                                     "text/html",
                                     "utf-8",
                                     null
@@ -667,8 +774,7 @@ fun PlayerScreen(
                                     post { evaluateJavascript("kotoSetSpeed($sp)", null) }
                                 }
                                 viewModel.onCommandMute = { muted ->
-                                    val fn = if (muted) "mute" else "unMute"
-                                    post { evaluateJavascript("if (ytPlayer && ytPlayer.$fn) ytPlayer.$fn();", null) }
+                                    post { evaluateJavascript("kotoSetMuted($muted)", null) }
                                 }
                                 viewModel.onCommandSelectAudioTrack = null
                                 viewModel.onCommandSelectEmbeddedSubTrack = null
@@ -707,14 +813,15 @@ fun PlayerScreen(
                             }
                         },
                         onDoubleTap = { offset ->
-                            if (latestIsLocked || latestHasLookup) return@detectTapGestures
-                            val width = size.width.toFloat().coerceAtLeast(1f)
-                            when {
-                                offset.x < width * 0.40f -> latestTriggerSeek(-1)
-                                offset.x > width * 0.60f -> latestTriggerSeek(1)
-                                else -> {
-                                    viewModel.togglePlayPause()
-                                    bumpInteraction()
+                            if (!latestIsLocked && !latestHasLookup && latestDoubleTapEnabled) {
+                                val width = size.width.toFloat().coerceAtLeast(1f)
+                                when {
+                                    offset.x < width * 0.40f -> latestTriggerSeek(-1)
+                                    offset.x > width * 0.60f -> latestTriggerSeek(1)
+                                    else -> {
+                                        viewModel.togglePlayPause()
+                                        bumpInteraction()
+                                    }
                                 }
                             }
                         }
@@ -725,54 +832,52 @@ fun PlayerScreen(
                     var currentValue = 0f
                     detectVerticalDragGestures(
                         onDragStart = { startOffset ->
-                            if (latestIsLocked || latestHasLookup) {
+                            // Ignora se desligado nos Ajustes, bloqueado, popup aberto ou bordas do Android
+                            val nearEdge = startOffset.y < edgeGuardPx || startOffset.y > size.height - edgeGuardPx
+                            if (!latestVerticalGesturesEnabled || latestIsLocked || latestHasLookup || nearEdge) {
                                 activeMode = 0
-                                return@detectVerticalDragGestures
-                            }
-                            // Ignora bordas superior/inferior para não conflitar com gestos do Android
-                            if (startOffset.y < edgeGuardPx || startOffset.y > size.height - edgeGuardPx) {
-                                activeMode = 0
-                                return@detectVerticalDragGestures
-                            }
-                            if (startOffset.x < size.width / 2f) {
-                                activeMode = 1
-                                val win = context.findActivity()?.window
-                                val raw = win?.attributes?.screenBrightness ?: -1f
-                                currentValue = if (raw in 0f..1f) raw else 0.5f
                             } else {
-                                activeMode = 2
-                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                                val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                                val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVol / 2)
-                                currentValue = curVol.toFloat() / maxVol.toFloat()
+                                if (startOffset.x < size.width / 2f) {
+                                    activeMode = 1
+                                    val win = context.findActivity()?.window
+                                    val raw = win?.attributes?.screenBrightness ?: -1f
+                                    currentValue = if (raw in 0f..1f) raw else 0.5f
+                                } else {
+                                    activeMode = 2
+                                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                    val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                                    val curVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVol / 2)
+                                    currentValue = curVol.toFloat() / maxVol.toFloat()
+                                }
+                                gestureDragging = true
+                                gestureHudKind = activeMode
+                                gestureHudFraction = currentValue
+                                gestureHudTrigger += 1
                             }
-                            gestureDragging = true
-                            gestureHudKind = activeMode
-                            gestureHudFraction = currentValue
-                            gestureHudTrigger++
                         },
                         onVerticalDrag = { _, dragAmount ->
-                            if (activeMode == 0) return@detectVerticalDragGestures
-                            val sensitivity = (size.height.toFloat() * 0.65f).coerceAtLeast(240f)
-                            currentValue = (currentValue - dragAmount / sensitivity).coerceIn(0f, 1f)
-                            if (activeMode == 1) {
-                                val win = context.findActivity()?.window
-                                if (win != null) {
-                                    val lp = win.attributes
-                                    lp.screenBrightness = currentValue.coerceIn(0.01f, 1f)
-                                    win.attributes = lp
+                            if (activeMode != 0) {
+                                val sensitivity = (size.height.toFloat() * 0.65f).coerceAtLeast(240f)
+                                currentValue = (currentValue - dragAmount / sensitivity).coerceIn(0f, 1f)
+                                if (activeMode == 1) {
+                                    val win = context.findActivity()?.window
+                                    if (win != null) {
+                                        val lp = win.attributes
+                                        lp.screenBrightness = currentValue.coerceIn(0.01f, 1f)
+                                        win.attributes = lp
+                                    }
+                                } else if (activeMode == 2) {
+                                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                    if (am != null) {
+                                        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                        val targetVol = (currentValue * maxVol).roundToInt().coerceIn(0, maxVol)
+                                        am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    }
                                 }
-                            } else if (activeMode == 2) {
-                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                                if (am != null) {
-                                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val targetVol = (currentValue * maxVol).roundToInt().coerceIn(0, maxVol)
-                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                                }
+                                gestureHudKind = activeMode
+                                gestureHudFraction = currentValue
+                                gestureHudTrigger += 1
                             }
-                            gestureHudKind = activeMode
-                            gestureHudFraction = currentValue
-                            gestureHudTrigger++
                         },
                         onDragEnd = {
                             activeMode = 0
@@ -1106,6 +1211,32 @@ fun PlayerScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (playerSettings.showSubtitleBackground) "Fundo da legenda: Ligado" else "Fundo da legenda: Desligado",
+                                    color = KotoColors.TextPrimary
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.toggleSubtitleBackground()
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Contorno da legenda: ${playerSettings.subtitleOutlineMode.label}",
+                                    color = KotoColors.TextPrimary
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.cycleSubtitleOutline()
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Sincronia da legenda (offset ms)", color = KotoColors.TextPrimary) },
                             leadingIcon = { Icon(Icons.Default.Timer, null, tint = KotoColors.Matcha) },
                             onClick = {
@@ -1144,9 +1275,68 @@ fun PlayerScreen(
             }
         }
 
-        // 7) Botões centrais grandes (-10s | Play/Pause | +10s)
+        // 7) Botões centrais grandes (-Xs | Play/Pause | +Xs) ou aviso de erro do YouTube
+        if (state.sourceType == MediaSourceType.YOUTUBE && state.youtubeError != null) {
+            Surface(
+                color = KotoColors.InkSurface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .widthIn(max = 420.dp)
+                    .border(1.dp, KotoColors.Vermilion.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "YouTube indisponível no player",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = state.youtubeError.orEmpty(),
+                        color = KotoColors.TextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val ytId = state.youtubeVideoId
+                        if (ytId != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.setYoutubeError(null)
+                                    ytWebView?.loadDataWithBaseURL(
+                                        YouTubeUrlUtils.APP_EMBED_BASE_URL,
+                                        YouTubeUrlUtils.buildEmbedHtml(ytId, (state.positionMs / 1000L).toInt()),
+                                        "text/html",
+                                        "utf-8",
+                                        null
+                                    )
+                                }
+                            ) {
+                                Text("Tentar novamente", color = KotoColors.TextPrimary, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(YouTubeUrlUtils.watchUrl(ytId)))
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            ) {
+                                Text("Abrir no YouTube", color = KotoColors.Vermilion, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
-            visible = controlsVisible && !state.showTrackDialog && !state.showTranscript,
+            visible = controlsVisible && !state.showTrackDialog && !state.showTranscript && state.youtubeError == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
@@ -1155,23 +1345,34 @@ fun PlayerScreen(
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.48f))
-                        .clickable {
-                            triggerDoubleTapSeek(-1)
-                            bumpInteraction()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Replay10,
-                        contentDescription = "Voltar 10 segundos",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
+                if (playerSettings.showCenterSeekButtons) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .clickable {
+                                triggerDoubleTapSeek(-1)
+                                bumpInteraction()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (seekStepSec == 10) {
+                            Icon(
+                                Icons.Default.Replay10,
+                                contentDescription = "Voltar 10 segundos",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "-${seekStepSec}s",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
 
                 Box(
@@ -1193,23 +1394,34 @@ fun PlayerScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.48f))
-                        .clickable {
-                            triggerDoubleTapSeek(1)
-                            bumpInteraction()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Forward10,
-                        contentDescription = "Avançar 10 segundos",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
+                if (playerSettings.showCenterSeekButtons) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .clickable {
+                                triggerDoubleTapSeek(1)
+                                bumpInteraction()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (seekStepSec == 10) {
+                            Icon(
+                                Icons.Default.Forward10,
+                                contentDescription = "Avançar 10 segundos",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "+${seekStepSec}s",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1238,19 +1450,20 @@ fun PlayerScreen(
         }
 
         // 9) Legendas interativas clicáveis (sobe automaticamente quando controles ou popup abrem)
+        val currentRawSub = viewModel.currentPrimarySubtitleText()
+        val baseMargin = playerSettings.subtitleBottomMarginDp
         val bottomPadding = when {
             state.lookupResponse != null -> if (isLandscape) 224.dp else 390.dp
-            controlsVisible -> 114.dp
-            else -> 18.dp
+            controlsVisible -> maxOf(114f, baseMargin + 64f).dp
+            else -> baseMargin.dp
         }
         InteractiveSubtitleBar(
             tokens = state.activeTokens,
-            rawText = viewModel.currentPrimarySubtitleText(),
+            tokensMatchText = state.activeTokensText == currentRawSub,
+            rawText = currentRawSub,
             secondaryText = state.activeSecondaryText,
             showFurigana = state.showFurigana,
-            fontSizeSp = playerSettings.subtitleFontSizeSp,
-            secondaryFontSizeSp = playerSettings.secondaryFontSizeSp,
-            bgOpacity = playerSettings.subtitleBgOpacity,
+            settings = playerSettings,
             secondaryMode = state.secondaryMode,
             secondaryRevealed = state.secondaryRevealedForCue,
             selectedRange = state.selectedRange,
@@ -1561,6 +1774,8 @@ fun PlayerScreen(
                 sourceType = state.sourceType,
                 audioTracks = state.audioTracks,
                 embeddedSubTracks = state.embeddedSubTracks,
+                externalSubChoices = state.externalSubChoices,
+                activeExternalSubUri = state.activeExternalSubUri,
                 externalPrimary = state.primaryTrack,
                 externalSecondary = state.secondaryTrack,
                 useEmbeddedPrimary = state.useEmbeddedPrimarySub,
@@ -1573,6 +1788,11 @@ fun PlayerScreen(
                 },
                 onSelectEmbeddedSub = {
                     viewModel.selectEmbeddedSubtitleTrack(it)
+                    viewModel.setShowTrackDialog(false)
+                    bumpInteraction()
+                },
+                onSelectExternalSubHint = {
+                    viewModel.selectExternalSubHint(it)
                     viewModel.setShowTrackDialog(false)
                     bumpInteraction()
                 },
@@ -1615,6 +1835,8 @@ private fun TrackSelectorOverlay(
     sourceType: MediaSourceType,
     audioTracks: List<EmbeddedTrackOption>,
     embeddedSubTracks: List<EmbeddedTrackOption>,
+    externalSubChoices: List<ExternalSubHint>,
+    activeExternalSubUri: String?,
     externalPrimary: SubtitleTrackData?,
     externalSecondary: SubtitleTrackData?,
     useEmbeddedPrimary: Boolean,
@@ -1622,6 +1844,7 @@ private fun TrackSelectorOverlay(
     secondaryMode: SecondarySubMode,
     onSelectAudio: (EmbeddedTrackOption) -> Unit,
     onSelectEmbeddedSub: (EmbeddedTrackOption) -> Unit,
+    onSelectExternalSubHint: (ExternalSubHint) -> Unit,
     onSelectExternalPrimary: () -> Unit,
     onDisablePrimarySub: () -> Unit,
     onImportPrimarySub: () -> Unit,
@@ -1771,6 +1994,27 @@ private fun TrackSelectorOverlay(
                                 enabled = true,
                                 onClick = onSelectExternalPrimary
                             )
+                        }
+
+                        if (externalSubChoices.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "LEGENDAS DO SERVIDOR / APP EXTERNO",
+                                color = KotoColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                            externalSubChoices.forEach { hint ->
+                                val isCurrent = !primaryDisabled && !useEmbeddedPrimary && activeExternalSubUri == hint.uri
+                                TrackOptionRow(
+                                    title = hint.name,
+                                    subtitle = if (isCurrent) "Carregada • clicável" else "Baixar e ativar legenda clicável",
+                                    selected = isCurrent,
+                                    enabled = true,
+                                    onClick = { onSelectExternalSubHint(hint) }
+                                )
+                            }
                         }
 
                         if (embeddedSubTracks.isNotEmpty()) {
@@ -2229,7 +2473,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 private class YouTubeBridge(
     private val onReadyCb: (Long) -> Unit,
     private val onStateCb: (Int) -> Unit,
-    private val onTimeCb: (Long, Long) -> Unit
+    private val onTimeCb: (Long, Long) -> Unit,
+    private val onErrorCb: (Int) -> Unit
 ) {
     @JavascriptInterface
     fun onReady(durationMs: Long) = onReadyCb(durationMs)
@@ -2241,7 +2486,10 @@ private class YouTubeBridge(
     fun onTimeUpdate(posMs: Long, durMs: Long) = onTimeCb(posMs, durMs)
 
     @JavascriptInterface
-    fun onError(code: Int) {
-        // Alguns vídeos do YouTube restringem incorporação fora do app oficial
+    fun onError(code: Int) = onErrorCb(code)
+
+    @JavascriptInterface
+    fun onAutoplayBlocked() {
+        // Mantém botão de Play visível caso o WebView exija um toque manual
     }
 }

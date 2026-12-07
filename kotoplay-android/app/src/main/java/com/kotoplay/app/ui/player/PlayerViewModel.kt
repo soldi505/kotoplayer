@@ -9,6 +9,7 @@ import com.kotoplay.app.KotoPlayApp
 import com.kotoplay.app.data.db.MediaHistoryEntity
 import com.kotoplay.app.data.preferences.PlayerSettings
 import com.kotoplay.app.data.preferences.SecondarySubMode
+import com.kotoplay.app.data.preferences.SubtitleOutlineMode
 import com.kotoplay.app.data.repository.FullLookupResponse
 import com.kotoplay.app.data.repository.TermLookupResult
 import com.kotoplay.app.data.subtitle.SubtitleCue
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.Charset
 
 enum class MediaSourceType {
@@ -50,6 +53,11 @@ data class EmbeddedTrackOption(
     val isImageSubtitle: Boolean = false
 )
 
+data class ExternalSubHint(
+    val uri: String,
+    val name: String
+)
+
 data class MediaLaunchRequest(
     val title: String,
     val sourceUri: String,
@@ -57,7 +65,10 @@ data class MediaLaunchRequest(
     val primarySubUri: String? = null,
     val secondarySubUri: String? = null,
     val resumePositionMs: Long = 0L,
-    val initialOffsetMs: Long = 0L
+    val initialOffsetMs: Long = 0L,
+    val externalSubtitleChoices: List<ExternalSubHint> = emptyList(),
+    val customHeaders: Map<String, String> = emptyMap(),
+    val returnResult: Boolean = false
 )
 
 data class PlayerUiState(
@@ -65,6 +76,7 @@ data class PlayerUiState(
     val sourceUri: String = "",
     val sourceType: MediaSourceType = MediaSourceType.DEMO,
     val youtubeVideoId: String? = null,
+    val youtubeError: String? = null,
     val isPlaying: Boolean = false,
     val isMuted: Boolean = false,
     val isLocked: Boolean = false,
@@ -75,6 +87,8 @@ data class PlayerUiState(
     val playbackSpeed: Float = 1.0f,
     val audioTracks: List<EmbeddedTrackOption> = emptyList(),
     val embeddedSubTracks: List<EmbeddedTrackOption> = emptyList(),
+    val externalSubChoices: List<ExternalSubHint> = emptyList(),
+    val activeExternalSubUri: String? = null,
     val primaryTrack: SubtitleTrackData? = null,
     val secondaryTrack: SubtitleTrackData? = null,
     val useEmbeddedPrimarySub: Boolean = false,
@@ -84,6 +98,7 @@ data class PlayerUiState(
     val activePrimaryIndex: Int = -1,
     val activeSecondaryText: String = "",
     val activeTokens: List<SubtitleToken> = emptyList(),
+    val activeTokensText: String = "",
     val subtitleOffsetMs: Long = 0L,
     val autoPauseEnabled: Boolean = false,
     val loopCurrentCue: Boolean = false,
@@ -117,14 +132,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    private val tokenCache = object : LinkedHashMap<String, List<SubtitleToken>>(64, 0.75f, true) {
+    private val tokenCache = object : LinkedHashMap<String, List<SubtitleToken>>(96, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SubtitleToken>>?): Boolean =
-            size > 120
+            size > 200
+    }
+
+    private fun getCachedTokens(text: String): List<SubtitleToken>? =
+        synchronized(tokenCache) { tokenCache[text] }
+
+    private fun putCachedTokens(text: String, tokens: List<SubtitleToken>) {
+        synchronized(tokenCache) { tokenCache[text] = tokens }
+    }
+
+    private fun clearTokenCache() {
+        synchronized(tokenCache) { tokenCache.clear() }
     }
 
     private var tokenizeJob: Job? = null
+    private var embeddedTokenizeJob: Job? = null
+    private var prefetchJob: Job? = null
     private var lastAutoPausedCueIndex: Int = -1
     private var lastSavedHistoryAt: Long = 0L
+    private var activeCustomHeaders: Map<String, String> = emptyMap()
 
     // Callbacks para o PlayerScreen solicitar ações ao ExoPlayer / YouTube / Demo
     var onCommandSeek: ((Long) -> Unit)? = null
@@ -141,18 +170,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val ytId = if (request.sourceType == MediaSourceType.YOUTUBE) {
             YouTubeUrlUtils.extractVideoId(request.sourceUri)
         } else null
+        val ytError = if (request.sourceType == MediaSourceType.YOUTUBE && ytId == null) {
+            "Não foi possível reconhecer o link do YouTube. Verifique o endereço."
+        } else null
 
-        tokenCache.clear()
+        val effectiveResumeMs = if (request.resumePositionMs > 0L) {
+            request.resumePositionMs
+        } else if (request.sourceType == MediaSourceType.YOUTUBE) {
+            YouTubeUrlUtils.extractStartSeconds(request.sourceUri) * 1000L
+        } else {
+            0L
+        }
+
+        tokenizeJob?.cancel()
+        embeddedTokenizeJob?.cancel()
+        prefetchJob?.cancel()
+        clearTokenCache()
         lastAutoPausedCueIndex = -1
+        activeCustomHeaders = request.customHeaders
 
         _uiState.value = PlayerUiState(
             title = request.title,
             sourceUri = request.sourceUri,
             sourceType = request.sourceType,
             youtubeVideoId = ytId,
-            positionMs = request.resumePositionMs,
+            youtubeError = ytError,
+            positionMs = effectiveResumeMs,
             durationMs = if (request.sourceType == MediaSourceType.DEMO) 64_500L else 0L,
             playbackSpeed = currentSettings.defaultPlaybackSpeed,
+            externalSubChoices = request.externalSubtitleChoices,
             subtitleOffsetMs = request.initialOffsetMs,
             autoPauseEnabled = currentSettings.autoPausePerSubtitle,
             showFurigana = currentSettings.showFurigana,
@@ -164,8 +210,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (request.sourceType == MediaSourceType.DEMO) {
                 loadDemoSubtitles()
             } else {
-                request.primarySubUri?.let { loadSubtitleUri(Uri.parse(it), isSecondary = false) }
-                request.secondarySubUri?.let { loadSubtitleUri(Uri.parse(it), isSecondary = true) }
+                request.primarySubUri?.let { subUri ->
+                    val hintName = request.externalSubtitleChoices.firstOrNull { it.uri == subUri }?.name
+                    loadSubtitleUri(Uri.parse(subUri), isSecondary = false, customName = hintName)
+                }
+                request.secondarySubUri?.let { subUri ->
+                    loadSubtitleUri(Uri.parse(subUri), isSecondary = true)
+                }
             }
             saveHistoryRecord(request)
         }
@@ -176,6 +227,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val ptRaw = app.assets.open("demo_pt.srt").bufferedReader(Charsets.UTF_8).readText()
         val jpTrack = SubtitleParser.parse(jpRaw, "demo_jp.srt")
         val ptTrack = SubtitleParser.parse(ptRaw, "demo_pt.srt")
+        // Pré-tokeniza as primeiras falas para entrar sem nenhum pulo
+        for (cue in jpTrack.cues.take(4)) {
+            if (cue.text.isNotBlank() && getCachedTokens(cue.text) == null) {
+                putCachedTokens(cue.text, dictRepo.tokenizeSubtitle(cue.text))
+            }
+        }
         _uiState.update {
             it.copy(
                 primaryTrack = jpTrack,
@@ -207,19 +264,38 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun loadSubtitleUri(uri: Uri, isSecondary: Boolean) {
+    fun loadSubtitleUri(uri: Uri, isSecondary: Boolean, customName: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val fileName = resolveFileName(uri) ?: "legenda.srt"
-                val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Não foi possível ler o arquivo de legenda.")
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                val fileName = customName?.takeIf { it.isNotBlank() }
+                    ?: resolveFileName(uri)
+                    ?: "legenda.srt"
+                val bytes = if (scheme == "http" || scheme == "https") {
+                    downloadRemoteBytes(uri.toString(), activeCustomHeaders)
+                } else {
+                    app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Não foi possível ler o arquivo de legenda.")
+                }
                 val text = decodeSubtitleBytes(bytes)
                 val parsed = SubtitleParser.parse(text, fileName)
                 if (parsed.cues.isEmpty()) {
                     error("Nenhuma fala encontrada em $fileName")
                 }
 
-                tokenCache.clear()
+                if (!isSecondary) {
+                    clearTokenCache()
+                    val curPos = _uiState.value.positionMs
+                    val curOff = _uiState.value.subtitleOffsetMs
+                    val startIdx = parsed.cues.findActiveIndex(curPos, curOff).coerceAtLeast(0)
+                    for (i in startIdx until minOf(parsed.cues.size, startIdx + 3)) {
+                        val t = parsed.cues[i].text
+                        if (t.isNotBlank()) {
+                            putCachedTokens(t, dictRepo.tokenizeSubtitle(t))
+                        }
+                    }
+                }
+
                 _uiState.update { state ->
                     if (isSecondary) {
                         state.copy(
@@ -229,6 +305,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         state.copy(
                             primaryTrack = parsed,
+                            activeExternalSubUri = uri.toString(),
                             useEmbeddedPrimarySub = false,
                             primarySubDisabled = false,
                             hasBitmapEmbeddedCue = false,
@@ -236,6 +313,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             statusMessage = "Legenda carregada: ${parsed.cues.size} falas (${parsed.format.name})"
                         )
                     }
+                }
+
+                if (!isSecondary) {
+                    onCommandDisableEmbeddedSub?.invoke()
                 }
 
                 // Atualiza histórico com URI da legenda
@@ -253,12 +334,66 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // Re-sincroniza legenda imediatamente na posição atual
                 val cur = _uiState.value
                 onPlaybackTick(cur.positionMs, cur.durationMs, forceRefresh = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(statusMessage = "Erro na legenda: ${err.message}") }
             }
+        }
+    }
+
+    private fun downloadRemoteBytes(urlStr: String, headers: Map<String, String>): ByteArray {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+            for ((k, v) in headers) {
+                setRequestProperty(k, v)
+            }
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("HTTP $code ao baixar legenda remota")
+            }
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun selectExternalSubHint(hint: ExternalSubHint) {
+        loadSubtitleUri(Uri.parse(hint.uri), isSecondary = false, customName = hint.name)
+    }
+
+    fun setYoutubeError(message: String?) {
+        _uiState.update { it.copy(youtubeError = message) }
+    }
+
+    fun toggleSubtitleBackground() {
+        viewModelScope.launch {
+            var nextState = true
+            prefs.update {
+                nextState = !it.showSubtitleBackground
+                it.copy(showSubtitleBackground = nextState)
+            }
+            showToast(if (nextState) "Fundo da legenda ativado" else "Fundo da legenda desligado")
+        }
+    }
+
+    fun cycleSubtitleOutline() {
+        viewModelScope.launch {
+            var nextMode = SubtitleOutlineMode.SOFT
+            prefs.update {
+                nextMode = when (it.subtitleOutlineMode) {
+                    SubtitleOutlineMode.NONE -> SubtitleOutlineMode.SOFT
+                    SubtitleOutlineMode.SOFT -> SubtitleOutlineMode.STRONG
+                    SubtitleOutlineMode.STRONG -> SubtitleOutlineMode.NONE
+                }
+                it.copy(subtitleOutlineMode = nextMode)
+            }
+            showToast("Contorno da legenda: ${nextMode.label}")
         }
     }
 
@@ -287,12 +422,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectEmbeddedSubtitleTrack(option: EmbeddedTrackOption) {
+        embeddedTokenizeJob?.cancel()
         _uiState.update {
             it.copy(
                 useEmbeddedPrimarySub = true,
                 primarySubDisabled = false,
                 embeddedCueText = "",
                 activeTokens = emptyList(),
+                activeTokensText = "",
                 hasBitmapEmbeddedCue = option.isImageSubtitle,
                 embeddedSubTracks = it.embeddedSubTracks.map { t ->
                     t.copy(isSelected = t.groupIndex == option.groupIndex && t.trackIndex == option.trackIndex)
@@ -309,6 +446,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectExternalPrimarySubtitle() {
         val track = _uiState.value.primaryTrack ?: return
+        embeddedTokenizeJob?.cancel()
         _uiState.update {
             it.copy(
                 useEmbeddedPrimarySub = false,
@@ -325,11 +463,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun disablePrimarySubtitle() {
         tokenizeJob?.cancel()
+        embeddedTokenizeJob?.cancel()
         _uiState.update {
             it.copy(
                 primarySubDisabled = true,
                 embeddedCueText = "",
                 activeTokens = emptyList(),
+                activeTokensText = "",
                 hasBitmapEmbeddedCue = false,
                 embeddedSubTracks = it.embeddedSubTracks.map { t -> t.copy(isSelected = false) },
                 statusMessage = "Legenda principal desativada"
@@ -358,17 +498,49 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         if (cleaned == state.embeddedCueText && showBitmap == state.hasBitmapEmbeddedCue) return
 
-        _uiState.update {
-            it.copy(
-                embeddedCueText = cleaned,
-                hasBitmapEmbeddedCue = showBitmap
-            )
+        embeddedTokenizeJob?.cancel()
+        if (cleaned.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    embeddedCueText = "",
+                    activeTokens = emptyList(),
+                    activeTokensText = "",
+                    hasBitmapEmbeddedCue = showBitmap
+                )
+            }
+            return
         }
-        if (cleaned.isNotEmpty()) {
-            requestTokenization(cleaned)
-        } else {
-            tokenizeJob?.cancel()
-            _uiState.update { it.copy(activeTokens = emptyList()) }
+
+        // Se já está no cache, publica texto e tokens juntos no mesmo frame (zero pulo)
+        val cached = getCachedTokens(cleaned)
+        if (cached != null) {
+            _uiState.update {
+                it.copy(
+                    embeddedCueText = cleaned,
+                    activeTokens = cached,
+                    activeTokensText = cleaned,
+                    hasBitmapEmbeddedCue = false
+                )
+            }
+            return
+        }
+
+        // Tokeniza primeiro e atualiza texto + furigana atomicamente para eliminar o "pulinho"
+        embeddedTokenizeJob = viewModelScope.launch {
+            val tokens = dictRepo.tokenizeSubtitle(cleaned)
+            putCachedTokens(cleaned, tokens)
+            _uiState.update { cur ->
+                if (cur.primarySubDisabled || (cur.primaryTrack != null && !cur.useEmbeddedPrimarySub)) {
+                    cur
+                } else {
+                    cur.copy(
+                        embeddedCueText = cleaned,
+                        activeTokens = tokens,
+                        activeTokensText = cleaned,
+                        hasBitmapEmbeddedCue = false
+                    )
+                }
+            }
         }
     }
 
@@ -415,25 +587,52 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val newSecText = if (secIdx in secCues.indices) secCues[secIdx].text else ""
 
         val primaryChanged = usingExternalPrimary && (forceRefresh || newPrimaryIdx != state.activePrimaryIndex)
-        _uiState.update {
-            it.copy(
+        val newCueText = if (primaryChanged && newPrimaryIdx in cues.indices) cues[newPrimaryIdx].text else null
+        val cachedForNew = if (newCueText != null) getCachedTokens(newCueText) else null
+
+        _uiState.update { cur ->
+            val updatedTokens: List<SubtitleToken>
+            val updatedTokensText: String
+            when {
+                !primaryChanged -> {
+                    updatedTokens = cur.activeTokens
+                    updatedTokensText = cur.activeTokensText
+                }
+                newCueText == null -> {
+                    updatedTokens = emptyList()
+                    updatedTokensText = ""
+                }
+                cachedForNew != null -> {
+                    updatedTokens = cachedForNew
+                    updatedTokensText = newCueText
+                }
+                else -> {
+                    updatedTokens = emptyList()
+                    updatedTokensText = ""
+                }
+            }
+            cur.copy(
                 positionMs = positionMs,
-                durationMs = if (durationMs > 0) durationMs else it.durationMs,
+                durationMs = if (durationMs > 0) durationMs else cur.durationMs,
                 activePrimaryIndex = newPrimaryIdx,
                 activeSecondaryText = newSecText,
-                secondaryRevealedForCue = if (primaryChanged) false else it.secondaryRevealedForCue
+                activeTokens = updatedTokens,
+                activeTokensText = updatedTokensText,
+                secondaryRevealedForCue = if (primaryChanged) false else cur.secondaryRevealedForCue
             )
         }
 
         if (primaryChanged) {
-            if (newPrimaryIdx in cues.indices) {
+            if (newCueText != null) {
                 if (newPrimaryIdx != lastAutoPausedCueIndex) {
                     lastAutoPausedCueIndex = -1
                 }
-                requestTokenization(cues[newPrimaryIdx].text)
+                if (cachedForNew == null) {
+                    requestTokenization(newCueText)
+                }
+                prefetchUpcomingCues(cues, newPrimaryIdx)
             } else {
                 tokenizeJob?.cancel()
-                _uiState.update { it.copy(activeTokens = emptyList()) }
             }
         }
 
@@ -448,20 +647,44 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun requestTokenization(text: String) {
-        tokenCache[text]?.let { cached ->
-            _uiState.update { it.copy(activeTokens = cached) }
+        getCachedTokens(text)?.let { cached ->
+            _uiState.update { cur ->
+                if (currentPrimarySubtitleText(cur) == text) {
+                    cur.copy(activeTokens = cached, activeTokensText = text)
+                } else cur
+            }
             return
         }
         tokenizeJob?.cancel()
         tokenizeJob = viewModelScope.launch {
             val tokens = dictRepo.tokenizeSubtitle(text)
-            tokenCache[text] = tokens
-            _uiState.update { it.copy(activeTokens = tokens) }
+            putCachedTokens(text, tokens)
+            _uiState.update { cur ->
+                if (currentPrimarySubtitleText(cur) == text) {
+                    cur.copy(activeTokens = tokens, activeTokensText = text)
+                } else cur
+            }
         }
     }
 
-    fun currentPrimarySubtitleText(): String {
-        val state = _uiState.value
+    private fun prefetchUpcomingCues(cues: List<SubtitleCue>, currentIdx: Int) {
+        val nextTexts = (1..4)
+            .mapNotNull { offset -> cues.getOrNull(currentIdx + offset)?.text }
+            .filter { it.isNotBlank() && getCachedTokens(it) == null }
+        if (nextTexts.isEmpty()) return
+
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            for (t in nextTexts) {
+                if (getCachedTokens(t) == null) {
+                    val tokens = dictRepo.tokenizeSubtitle(t)
+                    putCachedTokens(t, tokens)
+                }
+            }
+        }
+    }
+
+    private fun currentPrimarySubtitleText(state: PlayerUiState): String {
         if (state.primarySubDisabled) return ""
         val cues = state.primaryTrack?.cues
         return if (cues != null && !state.useEmbeddedPrimarySub) {
@@ -470,6 +693,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             state.embeddedCueText
         }
     }
+
+    fun currentPrimarySubtitleText(): String = currentPrimarySubtitleText(_uiState.value)
 
     fun isUsingNativeBitmapSubtitle(): Boolean {
         val state = _uiState.value
@@ -490,8 +715,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (selectedEmb != null) {
             return "Embutida: ${selectedEmb.label}"
         }
-        return if (state.embeddedSubTracks.isNotEmpty()) {
-            "${state.embeddedSubTracks.size} legenda(s) no vídeo (toque em CC)"
+        val totalAvail = state.embeddedSubTracks.size + state.externalSubChoices.size
+        return if (totalAvail > 0) {
+            "$totalAvail legenda(s) disponível(is) (toque em CC)"
         } else {
             "Sem legenda (toque em CC)"
         }
@@ -679,7 +905,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val cues = if (!state.useEmbeddedPrimarySub) state.primaryTrack?.cues else null
         if (cues.isNullOrEmpty()) {
-            // Sem legenda externa com índice: pula +/- 5s ou volta 3s para repetir
             val fallbackMs = when {
                 delta < 0 -> -5_000L
                 delta > 0 -> 5_000L
@@ -806,7 +1031,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun decodeSubtitleBytes(bytes: ByteArray): String {
-        // Verifica BOM UTF-16
         if (bytes.size >= 2) {
             if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
                 return String(bytes, Charsets.UTF_16LE)
@@ -816,7 +1040,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val utf8 = String(bytes, Charsets.UTF_8)
-        // Se tiver muitos caracteres de substituição, tenta Shift_JIS (comum em legendas antigas de anime)
         val replacementCount = utf8.count { it == '\uFFFD' }
         if (replacementCount > 3 && Charset.isSupported("Shift_JIS")) {
             return String(bytes, Charset.forName("Shift_JIS"))

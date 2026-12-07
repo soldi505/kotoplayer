@@ -6,6 +6,9 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val resolvedVersionCode = providers.gradleProperty("kotoVersionCode").orNull?.toIntOrNull() ?: 2
+val resolvedVersionName = providers.gradleProperty("kotoVersionName").orNull?.takeIf { it.isNotBlank() } ?: "1.1.0"
+
 android {
     namespace = "com.kotoplay.app"
     compileSdk = 35
@@ -14,13 +17,28 @@ android {
         applicationId = "com.kotoplay.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("KOTO_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KOTO_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("KOTO_KEY_ALIAS") ?: "kotoplay"
+                keyPassword = System.getenv("KOTO_KEY_PASSWORD") ?: storePassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

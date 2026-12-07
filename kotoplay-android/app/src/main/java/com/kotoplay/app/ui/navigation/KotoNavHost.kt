@@ -41,19 +41,26 @@ enum class KotoTab(val label: String, val icon: ImageVector) {
 @Composable
 fun KotoRootApp(
     initialLaunch: MediaLaunchRequest? = null,
-    onConsumeInitialLaunch: () -> Unit = {}
+    onConsumeInitialLaunch: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> }
 ) {
     var currentTab by remember { mutableStateOf(KotoTab.HOME) }
     var activeMedia by remember(initialLaunch) { mutableStateOf(initialLaunch) }
     val playerViewModel: PlayerViewModel = viewModel()
 
     if (activeMedia != null) {
+        val currentReq = activeMedia!!
         PlayerScreen(
-            request = activeMedia!!,
+            request = currentReq,
             viewModel = playerViewModel,
             onBack = {
+                val snap = playerViewModel.uiState.value
+                val wasExternal = currentReq.returnResult
                 activeMedia = null
-                onConsumeInitialLaunch()
+                if (wasExternal) {
+                    onConsumeInitialLaunch(snap.positionMs, snap.durationMs)
+                } else {
+                    onConsumeInitialLaunch(0L, 0L)
+                }
             }
         )
     } else {
