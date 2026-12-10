@@ -36,6 +36,7 @@ import com.kotoplay.app.data.preferences.PlayerSettings
 import com.kotoplay.app.data.preferences.SecondarySubMode
 import com.kotoplay.app.data.preferences.SubtitleAlign
 import com.kotoplay.app.data.preferences.SubtitleOutlineMode
+import com.kotoplay.app.domain.japanese.AnkiState
 import com.kotoplay.app.domain.japanese.SubtitleToken
 import com.kotoplay.app.ui.theme.KotoColors
 
@@ -53,7 +54,9 @@ fun InteractiveSubtitleBar(
     selectedRange: IntRange?,
     onTokenClick: (SubtitleToken) -> Unit,
     onRevealSecondary: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    ankiStates: Map<String, AnkiState> = emptyMap(),
+    useAnkiColors: Boolean = false
 ) {
     if (rawText.isBlank() && secondaryText.isBlank()) return
 
@@ -183,6 +186,14 @@ fun InteractiveSubtitleBar(
                                 token.startIndex < (selectedRange.last + 1) &&
                                 token.endIndex > selectedRange.first
 
+                            // Estilo Migaku: cor por status no Anki
+                            val ankiState = if (useAnkiColors && !token.isPunctuation) {
+                                ankiStates[token.baseForm ?: token.surface]
+                                    ?: ankiStates[token.surface]
+                                    ?: ankiStates[token.reading ?: ""]
+                            } else null
+                            val ankiColor = ankiState?.color
+
                             val tokenShape = RoundedCornerShape(6.dp)
                             val tokenBg = if (isSelected) KotoColors.Vermilion.copy(alpha = 0.34f) else Color.Transparent
                             val tokenBorder = if (isSelected) KotoColors.Vermilion.copy(alpha = 0.88f) else Color.Transparent
@@ -228,7 +239,7 @@ fun InteractiveSubtitleBar(
                                 }
                                 StyledSubtitleText(
                                     text = token.surface,
-                                    color = if (isSelected) Color.White else textColor,
+                                    color = if (isSelected) Color.White else (ankiColor ?: textColor),
                                     fontSize = fontSizeSp.sp,
                                     lineHeight = mainLineSp.sp,
                                     fontWeight = mainWeight,

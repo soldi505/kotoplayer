@@ -1,5 +1,6 @@
 package com.kotoplay.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -139,5 +140,53 @@ data class MediaHistoryEntity(
     val lastPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val subtitleOffsetMs: Long = 0L,
-    val lastPlayedAt: Long = System.currentTimeMillis()
+    val lastPlayedAt: Long = System.currentTimeMillis(),
+    // Estatísticas de conhecimento do episódio (Anki)
+    @ColumnInfo(defaultValue = "0") val totalWordCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val knownWordCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val knownPercent: Int = 0
+)
+
+/**
+ * Estatísticas diárias de estudo (streak + tempo de imersão).
+ * Uma linha por dia (date = "yyyy-MM-dd").
+ */
+@Entity(tableName = "daily_stats")
+data class DailyStatsEntity(
+    @PrimaryKey val date: String,
+    val watchSeconds: Long = 0L,
+    val wordsLookedUp: Int = 0,
+    val wordsSaved: Int = 0,
+    val videosWatched: Int = 0,
+    val lastActiveAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Conhecimento de uma palavra vindo do Anki (importado via .apkg/.anki2/CSV/JSON
+ * ou sincronizado do AnkiDroid). Usado para colorir a legenda e calcular
+ * a % de palavras conhecidas por episódio.
+ *
+ * state: "NEW" | "LEARNING" | "YOUNG" | "MATURE" | "SUSPENDED"
+ * - NEW: no Anki, nunca estudada
+ * - LEARNING: em aprendizado (type 1/3)
+ * - YOUNG: review com intervalo < 21 dias
+ * - MATURE: review com intervalo >= 21 dias
+ */
+@Entity(
+    tableName = "anki_words",
+    indices = [
+        Index(value = ["expression"], unique = true),
+        Index("state")
+    ]
+)
+data class AnkiWordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val expression: String,
+    val reading: String = "",
+    val state: String = "NEW",
+    val intervalDays: Int = 0,
+    val reps: Int = 0,
+    val lapses: Int = 0,
+    val deckName: String = "",
+    val importedAt: Long = System.currentTimeMillis()
 )

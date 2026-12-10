@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -28,6 +29,7 @@ import com.kotoplay.app.ui.player.MediaLaunchRequest
 import com.kotoplay.app.ui.player.PlayerScreen
 import com.kotoplay.app.ui.player.PlayerViewModel
 import com.kotoplay.app.ui.settings.SettingsScreen
+import com.kotoplay.app.ui.stats.StudyScreen
 import com.kotoplay.app.ui.theme.KotoColors
 import com.kotoplay.app.ui.vocabulary.VocabularyScreen
 
@@ -35,6 +37,7 @@ enum class KotoTab(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Default.Home),
     DICTIONARIES("Dicionários", Icons.Default.MenuBook),
     VOCABULARY("Vocabulário", Icons.Default.Bookmark),
+    STUDY("Imersão", Icons.Default.Timeline),
     SETTINGS("Ajustes", Icons.Default.Settings)
 }
 
@@ -53,6 +56,7 @@ fun KotoRootApp(
             request = currentReq,
             viewModel = playerViewModel,
             onBack = {
+                playerViewModel.flushWatchTime()
                 val snap = playerViewModel.uiState.value
                 val wasExternal = currentReq.returnResult
                 activeMedia = null
@@ -99,6 +103,7 @@ fun KotoRootApp(
                     KotoTab.HOME -> HomeScreen(onOpenPlayer = { activeMedia = it })
                     KotoTab.DICTIONARIES -> DictionariesScreen()
                     KotoTab.VOCABULARY -> VocabularyScreen()
+                    KotoTab.STUDY -> StudyScreen()
                     KotoTab.SETTINGS -> SettingsScreen()
                 }
             }

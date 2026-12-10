@@ -1467,6 +1467,8 @@ fun PlayerScreen(
             secondaryMode = state.secondaryMode,
             secondaryRevealed = state.secondaryRevealedForCue,
             selectedRange = state.selectedRange,
+            ankiStates = state.ankiStates,
+            useAnkiColors = playerSettings.useAnkiKnowledge,
             onTokenClick = { token -> viewModel.lookupToken(token) },
             onRevealSecondary = {
                 if (!state.isLocked) viewModel.revealSecondaryCue()
@@ -1477,6 +1479,14 @@ fun PlayerScreen(
                 .padding(bottom = bottomPadding)
         )
 
+        if (controlsVisible && playerSettings.showEpisodeWordStats && state.episodeStatsReady && state.lookupResponse == null) {
+            Text(
+                text = "Conhecidas: ${state.episodeStats.known} · Não conhecidas: ${state.episodeStats.notKnown} · ${state.episodeStats.knownPercent}%",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.TopCenter).displayCutoutPadding().padding(top = 56.dp).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
         // 10) Barra rápida de Offset (sincronia de legenda em ms)
         AnimatedVisibility(
             visible = state.showOffsetSheet && state.lookupResponse == null && !state.isLocked,

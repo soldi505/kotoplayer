@@ -56,6 +56,11 @@ data class PlayerSettings(
     val highlightKnownWords: Boolean = true,
     val speakOnLookup: Boolean = false,
 
+    // Anki + Estatísticas
+    val useAnkiKnowledge: Boolean = true,
+    val showEpisodeWordStats: Boolean = true,
+    val trackStudyStats: Boolean = true,
+
     // Opções do reprodutor & gestos (todas desligáveis)
     val startInLandscape: Boolean = true,
     val immersiveFullscreen: Boolean = true,
@@ -93,6 +98,9 @@ class PlayerPreferences(private val context: Context) {
         val SPEED = floatPreferencesKey("default_speed")
         val HIGHLIGHT = booleanPreferencesKey("highlight_known")
         val SPEAK_ON_LOOKUP = booleanPreferencesKey("speak_on_lookup")
+        val USE_ANKI = booleanPreferencesKey("use_anki_knowledge")
+        val SHOW_EP_STATS = booleanPreferencesKey("show_episode_word_stats")
+        val TRACK_STATS = booleanPreferencesKey("track_study_stats")
 
         val START_LANDSCAPE = booleanPreferencesKey("start_in_landscape")
         val IMMERSIVE_FS = booleanPreferencesKey("immersive_fullscreen")
@@ -132,6 +140,9 @@ class PlayerPreferences(private val context: Context) {
             defaultPlaybackSpeed = prefs[Keys.SPEED] ?: 1.0f,
             highlightKnownWords = prefs[Keys.HIGHLIGHT] ?: true,
             speakOnLookup = prefs[Keys.SPEAK_ON_LOOKUP] ?: false,
+            useAnkiKnowledge = prefs[Keys.USE_ANKI] ?: true,
+            showEpisodeWordStats = prefs[Keys.SHOW_EP_STATS] ?: true,
+            trackStudyStats = prefs[Keys.TRACK_STATS] ?: true,
             startInLandscape = prefs[Keys.START_LANDSCAPE] ?: true,
             immersiveFullscreen = prefs[Keys.IMMERSIVE_FS] ?: true,
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
@@ -171,6 +182,9 @@ class PlayerPreferences(private val context: Context) {
             prefs[Keys.SPEED] = next.defaultPlaybackSpeed
             prefs[Keys.HIGHLIGHT] = next.highlightKnownWords
             prefs[Keys.SPEAK_ON_LOOKUP] = next.speakOnLookup
+            prefs[Keys.USE_ANKI] = next.useAnkiKnowledge
+            prefs[Keys.SHOW_EP_STATS] = next.showEpisodeWordStats
+            prefs[Keys.TRACK_STATS] = next.trackStudyStats
             prefs[Keys.START_LANDSCAPE] = next.startInLandscape
             prefs[Keys.IMMERSIVE_FS] = next.immersiveFullscreen
             prefs[Keys.KEEP_SCREEN_ON] = next.keepScreenOn

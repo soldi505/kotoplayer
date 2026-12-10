@@ -16,6 +16,8 @@ import com.kotoplay.app.data.subtitle.SubtitleCue
 import com.kotoplay.app.data.subtitle.SubtitleParser
 import com.kotoplay.app.data.subtitle.SubtitleTrackData
 import com.kotoplay.app.data.subtitle.findActiveIndex
+import com.kotoplay.app.domain.japanese.AnkiState
+import com.kotoplay.app.domain.japanese.EpisodeWordStats
 import com.kotoplay.app.domain.japanese.SubtitleToken
 import com.kotoplay.app.domain.japanese.YouTubeUrlUtils
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +115,11 @@ data class PlayerUiState(
     val lookupFullText: String = "",
     val selectedRange: IntRange? = null,
     val pausedByLookup: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    // Anki (estilo Migaku): mapa palavra -> estado + % do episódio
+    val ankiStates: Map<String, AnkiState> = emptyMap(),
+    val episodeStats: EpisodeWordStats = EpisodeWordStats(),
+    val episodeStatsReady: Boolean = false
 )
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -122,6 +128,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val dictRepo = app.dictionaryRepository
     private val historyDao = app.database.mediaHistoryDao()
     private val prefs = app.playerPreferences
+    private val ankiRepo = app.ankiRepository
+    private val statsRepo = app.statsRepository
 
     val settings: StateFlow<PlayerSettings> = prefs.settingsFlow.stateIn(
         viewModelScope,
@@ -151,9 +159,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var tokenizeJob: Job? = null
     private var embeddedTokenizeJob: Job? = null
     private var prefetchJob: Job? = null
+    private var episodeStatsJob: Job? = null
     private var lastAutoPausedCueIndex: Int = -1
     private var lastSavedHistoryAt: Long = 0L
     private var activeCustomHeaders: Map<String, String> = emptyMap()
+    // Estatísticas: acumula segundos assistidos e grava a cada 10s
+    private var pendingWatchMs: Long = 0L
+    private var lastTickAtMs: Long = 0L
+    private var lastStatsFlushAt: Long = 0L
+    private var statsVideoCounted: Boolean = false
 
     // Callbacks para o PlayerScreen solicitar ações ao ExoPlayer / YouTube / Demo
     var onCommandSeek: ((Long) -> Unit)? = null
@@ -185,9 +199,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         tokenizeJob?.cancel()
         embeddedTokenizeJob?.cancel()
         prefetchJob?.cancel()
+        episodeStatsJob?.cancel()
         clearTokenCache()
         lastAutoPausedCueIndex = -1
         activeCustomHeaders = request.customHeaders
+        pendingWatchMs = 0L
+        lastTickAtMs = 0L
+        lastStatsFlushAt = System.currentTimeMillis()
+        statsVideoCounted = false
 
         _uiState.value = PlayerUiState(
             title = request.title,
@@ -219,6 +238,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             saveHistoryRecord(request)
+            if (currentSettings.trackStudyStats && !statsVideoCounted) {
+                statsVideoCounted = true
+                statsRepo.recordVideoWatched()
+            }
         }
     }
 
@@ -241,6 +264,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 primarySubDisabled = false
             )
         }
+        computeEpisodeStats(jpTrack, _uiState.value.sourceUri)
         onPlaybackTick(850L, 64_500L, forceRefresh = true)
     }
 
@@ -259,9 +283,97 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 lastPositionMs = request.resumePositionMs.takeIf { it > 0 } ?: (existing?.lastPositionMs ?: 0L),
                 durationMs = existing?.durationMs ?: 0L,
                 subtitleOffsetMs = request.initialOffsetMs,
-                lastPlayedAt = System.currentTimeMillis()
+                lastPlayedAt = System.currentTimeMillis(),
+                totalWordCount = existing?.totalWordCount ?: 0,
+                knownWordCount = existing?.knownWordCount ?: 0,
+                knownPercent = existing?.knownPercent ?: 0
             )
         )
+    }
+
+    // ---------- Anki + Estatísticas (estilo Migaku) ----------
+
+    /** Carrega o mapa de conhecimento do Anki para as palavras do episódio. */
+    fun refreshAnkiStates(expressions: Collection<String>) {
+        if (!settings.value.useAnkiKnowledge) {
+            _uiState.update { it.copy(ankiStates = emptyMap()) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val map = ankiRepo.knowledgeMap(expressions)
+            _uiState.update { it.copy(ankiStates = map) }
+        }
+    }
+
+    /** Calcula quantas palavras únicas do episódio o usuário sabe (Migaku %). */
+    fun computeEpisodeStats(track: SubtitleTrackData, sourceUri: String) {
+        episodeStatsJob?.cancel()
+        episodeStatsJob = viewModelScope.launch(Dispatchers.IO) {
+            val unique = LinkedHashSet<String>()
+            for (cue in track.cues) {
+                if (cue.text.isBlank()) continue
+                val tokens = getCachedTokens(cue.text) ?: dictRepo.tokenizeSubtitle(cue.text)
+                putCachedTokens(cue.text, tokens)
+                for (t in tokens) {
+                    if (t.isPunctuation) continue
+                    val key = t.baseForm ?: t.surface
+                    if (key.isNotBlank()) unique.add(key)
+                }
+            }
+            if (unique.isEmpty()) return@launch
+            if (ankiRepo.count() == 0) {
+                _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
+                return@launch
+            }
+            val knowledge = ankiRepo.knowledgeMap(unique)
+            var mature = 0; var young = 0; var learning = 0; var newW = 0
+            for (w in unique) {
+                when (knowledge[w]) {
+                    AnkiState.MATURE -> mature++
+                    AnkiState.YOUNG -> young++
+                    AnkiState.LEARNING -> learning++
+                    AnkiState.NEW -> newW++
+                    null -> { /* unknown: contado abaixo */ }
+                    AnkiState.SUSPENDED -> { /* ignora suspensas */ }
+                }
+            }
+            val total = unique.size
+            val known = mature + young
+            val unknown = (total - known - learning - newW).coerceAtLeast(0)
+            val stats = EpisodeWordStats(
+                total = total, mature = mature, young = young,
+                learning = learning, newWords = newW, unknown = unknown
+            )
+            _uiState.update { it.copy(ankiStates = knowledge, episodeStats = stats, episodeStatsReady = true) }
+            if (sourceUri.isNotBlank()) {
+                historyDao.updateWordStats(sourceUri, total, known, stats.knownPercent)
+            }
+        }
+    }
+
+    /** Acumula tempo assistido e grava no banco a cada ~10s (streak). */
+    fun accumulateWatchTime(nowMs: Long, isPlaying: Boolean) {
+        if (lastTickAtMs > 0L && isPlaying && settings.value.trackStudyStats) {
+            pendingWatchMs += (nowMs - lastTickAtMs).coerceIn(0L, 2000L)
+        }
+        lastTickAtMs = nowMs
+        if (nowMs - lastStatsFlushAt >= 10_000L && pendingWatchMs >= 1000L) {
+            val toFlush = pendingWatchMs / 1000L
+            pendingWatchMs %= 1000L
+            lastStatsFlushAt = nowMs
+            viewModelScope.launch(Dispatchers.IO) {
+                statsRepo.recordWatchSeconds(toFlush)
+            }
+        }
+    }
+
+    fun flushWatchTime() {
+        if (pendingWatchMs < 1000L) return
+        val toFlush = pendingWatchMs / 1000L
+        pendingWatchMs = 0L
+        viewModelScope.launch(Dispatchers.IO) {
+            statsRepo.recordWatchSeconds(toFlush)
+        }
     }
 
     fun loadSubtitleUri(uri: Uri, isSecondary: Boolean, customName: String? = null) {
@@ -334,6 +446,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
+                if (!isSecondary) {
+                    computeEpisodeStats(parsed, _uiState.value.sourceUri)
+                }
                 val cur = _uiState.value
                 onPlaybackTick(cur.positionMs, cur.durationMs, forceRefresh = true)
             }.onFailure { err ->
@@ -550,6 +665,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPlaybackTick(positionMs: Long, durationMs: Long, forceRefresh: Boolean = false) {
         val state = _uiState.value
+        accumulateWatchTime(System.currentTimeMillis(), state.isPlaying)
         val usingExternalPrimary = !state.primarySubDisabled &&
             state.primaryTrack != null &&
             !state.useEmbeddedPrimarySub
@@ -824,6 +940,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             // Registra a palavra mais relevante no histórico de consultas
             val top = response.terms.firstOrNull()
             if (top != null) {
+                if (settings.value.trackStudyStats) statsRepo.recordLookup()
                 dictRepo.recordLookup(
                     term = top,
                     contextSentence = fullText,
@@ -879,6 +996,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 mediaTitle = state.title,
                 timestampMs = state.positionMs
             )
+            if (isFav && settings.value.trackStudyStats) statsRepo.recordSaved()
             _uiState.update { cur ->
                 val resp = cur.lookupResponse ?: return@update cur
                 val updated = resp.terms.map {

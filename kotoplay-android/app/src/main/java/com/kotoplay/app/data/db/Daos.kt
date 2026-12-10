@@ -142,6 +142,71 @@ interface MediaHistoryDao {
     @Query("UPDATE media_history SET lastPositionMs = :posMs, durationMs = :durMs, subtitleOffsetMs = :offsetMs, lastPlayedAt = :now WHERE sourceUri = :uri")
     suspend fun updateProgress(uri: String, posMs: Long, durMs: Long, offsetMs: Long, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE media_history SET totalWordCount = :total, knownWordCount = :known, knownPercent = :percent WHERE sourceUri = :uri")
+    suspend fun updateWordStats(uri: String, total: Int, known: Int, percent: Int)
+
     @Query("DELETE FROM media_history WHERE id = :id")
     suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface DailyStatsDao {
+    @Query("SELECT * FROM daily_stats ORDER BY date DESC LIMIT 365")
+    fun observeRecent(): Flow<List<DailyStatsEntity>>
+
+    @Query("SELECT * FROM daily_stats ORDER BY date DESC LIMIT 365")
+    suspend fun getRecent(): List<DailyStatsEntity>
+
+    @Query("SELECT * FROM daily_stats WHERE date = :date LIMIT 1")
+    suspend fun findByDate(date: String): DailyStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: DailyStatsEntity)
+
+    @Query("SELECT COALESCE(SUM(watchSeconds), 0) FROM daily_stats")
+    suspend fun totalWatchSeconds(): Long
+
+    @Query("SELECT COALESCE(SUM(wordsLookedUp), 0) FROM daily_stats")
+    suspend fun totalLookups(): Int
+
+    @Query("SELECT COALESCE(SUM(wordsSaved), 0) FROM daily_stats")
+    suspend fun totalSaved(): Int
+
+    @Query("SELECT COALESCE(SUM(videosWatched), 0) FROM daily_stats")
+    suspend fun totalVideos(): Int
+
+    @Query("SELECT COUNT(*) FROM daily_stats WHERE watchSeconds >= 30 OR wordsLookedUp > 0")
+    suspend fun activeDaysCount(): Int
+}
+
+data class StateCount(val state: String, val count: Int)
+
+@Dao
+interface AnkiWordDao {
+    @Query("SELECT * FROM anki_words ORDER BY expression ASC LIMIT 5000")
+    fun observeAll(): Flow<List<AnkiWordEntity>>
+
+    @Query("SELECT COUNT(*) FROM anki_words")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM anki_words")
+    suspend fun count(): Int
+
+    @Query("SELECT state, COUNT(*) as count FROM anki_words GROUP BY state")
+    fun observeCountsByState(): Flow<List<StateCount>>
+
+    @Query("SELECT state, COUNT(*) as count FROM anki_words GROUP BY state")
+    suspend fun countsByState(): List<StateCount>
+
+    @Query("SELECT * FROM anki_words WHERE expression IN (:expressions)")
+    suspend fun findByExpressions(expressions: List<String>): List<AnkiWordEntity>
+
+    @Query("SELECT * FROM anki_words WHERE expression = :expression LIMIT 1")
+    suspend fun findOne(expression: String): AnkiWordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<AnkiWordEntity>)
+
+    @Query("DELETE FROM anki_words")
+    suspend fun clearAll()
 }

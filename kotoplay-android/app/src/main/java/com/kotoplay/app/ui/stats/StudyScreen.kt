@@ -1,0 +1,94 @@
+package com.kotoplay.app.ui.stats
+
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kotoplay.app.KotoPlayApp
+import com.kotoplay.app.data.preferences.PlayerSettings
+import com.kotoplay.app.data.repository.StudyTotals
+import com.kotoplay.app.ui.theme.KotoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+@Composable
+fun StudyScreen() {
+    val context = LocalContext.current
+    val app = context.applicationContext as KotoPlayApp
+    val scope = rememberCoroutineScope()
+    val days by app.statsRepository.recentFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val count by app.ankiRepository.countFlow.collectAsStateWithLifecycle(initialValue = 0)
+    val settings by app.playerPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = PlayerSettings())
+    var totals by remember { mutableStateOf(StudyTotals()) }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(days) { totals = app.statsRepository.totals() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            message = "Importando…"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: "arquivo.apkg"
+                    val stream = context.contentResolver.openInputStream(uri) ?: error("Não foi possível abrir o arquivo")
+                    stream.use { app.ankiRepository.importFile(it, name) }.message
+                }.getOrElse { "Falha na importação: ${it.message}" }
+            }
+            message = result
+            busy = false
+        }
+    }
+    Column(Modifier.fillMaxSize().background(KotoColors.InkBg).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Imersão", color = KotoColors.TextPrimary, fontSize = 28.sp)
+        Text("🔥 ${totals.streakDays} dias de sequência", color = KotoColors.TextPrimary, fontSize = 20.sp)
+        Text("${totals.totalWatchMinutes} min assistidos · ${totals.totalLookups} consultas · ${totals.totalSaved} palavras salvas", color = KotoColors.TextSecondary)
+        Text("Últimos 7 dias", color = KotoColors.TextPrimary, fontSize = 18.sp)
+        val byDate = days.associateBy { it.date }
+        val formatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+        val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -6) }
+        repeat(7) {
+            val date = formatter.format(calendar.time)
+            val minutes = (byDate[date]?.watchSeconds ?: 0L) / 60L
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(date.substring(5), color = KotoColors.TextSecondary)
+                LinearProgressIndicator(progress = { (minutes / 60f).coerceIn(0f, 1f) }, modifier = Modifier.weight(1f).padding(top = 8.dp))
+                Text("${minutes} min", color = KotoColors.TextPrimary)
+            }
+            calendar.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        HorizontalDivider()
+        Text("Anki", color = KotoColors.TextPrimary, fontSize = 22.sp)
+        Text("$count expressões importadas. Young e mature contam como conhecidas; aprendendo e novas, como não conhecidas.", color = KotoColors.TextSecondary)
+        Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Importar arquivo Anki") }
+        Text("Pacotes .apkg no formato antigo com agendamento, .anki2 ou JSON. Exporte com suporte a versões antigas e inclua o progresso. Arquivos de texto sem agendamento não contêm os estados reais. A primeira coluna deve ser a palavra japonesa.", color = KotoColors.TextSecondary)
+        if (message.isNotBlank()) Text(message, color = KotoColors.TextPrimary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Colorir legendas pelo Anki", color = KotoColors.TextPrimary)
+            Switch(checked = settings.useAnkiKnowledge, onCheckedChange = { value -> scope.launch { app.playerPreferences.update { it.copy(useAnkiKnowledge = value) } } })
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Registrar estatísticas", color = KotoColors.TextPrimary)
+            Switch(checked = settings.trackStudyStats, onCheckedChange = { value -> scope.launch { app.playerPreferences.update { it.copy(trackStudyStats = value) } } })
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Mostrar análise do episódio", color = KotoColors.TextPrimary)
+            Switch(checked = settings.showEpisodeWordStats, onCheckedChange = { value -> scope.launch { app.playerPreferences.update { it.copy(showEpisodeWordStats = value) } } })
+        }
+    }
+}
