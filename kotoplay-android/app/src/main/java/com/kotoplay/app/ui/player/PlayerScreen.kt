@@ -1219,10 +1219,28 @@ fun PlayerScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (playerSettings.subtitlesFollowControls) {
-                                        "Ocultar legendas com controles: Ligado"
+                                    text = if (playerSettings.useAnkiKnowledge) {
+                                        "Cores das palavras do Anki: Ligadas"
                                     } else {
-                                        "Ocultar legendas com controles: Desligado"
+                                        "Cores das palavras do Anki: Desligadas"
+                                    },
+                                    color = KotoColors.TextPrimary
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Translate, null, tint = KotoColors.Matcha) },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.setAnkiColoringEnabled(!playerSettings.useAnkiKnowledge)
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (playerSettings.subtitlesFollowControls) {
+                                        "Mostrar legendas junto com os controles: Ligado"
+                                    } else {
+                                        "Mostrar legendas junto com os controles: Desligado"
                                     },
                                     color = KotoColors.TextPrimary
                                 )

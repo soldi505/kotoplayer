@@ -144,7 +144,8 @@ data class MediaHistoryEntity(
     // Estatísticas de conhecimento do episódio (Anki)
     @ColumnInfo(defaultValue = "0") val totalWordCount: Int = 0,
     @ColumnInfo(defaultValue = "0") val knownWordCount: Int = 0,
-    @ColumnInfo(defaultValue = "0") val knownPercent: Int = 0
+    @ColumnInfo(defaultValue = "0") val knownPercent: Int = 0,
+    @ColumnInfo(defaultValue = "'[]'") val externalSubtitleChoicesJson: String = "[]"
 )
 
 /**

@@ -32,13 +32,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.Charset
+import java.security.MessageDigest
 
 enum class MediaSourceType {
     LOCAL, STREAM, YOUTUBE, DEMO
@@ -61,17 +64,14 @@ data class EmbeddedTrackOption(
     val isImageSubtitle: Boolean = false
 )
 
-data class ExternalSubHint(
-    val uri: String,
-    val name: String
-)
-
 data class MediaLaunchRequest(
     val title: String,
     val sourceUri: String,
     val sourceType: MediaSourceType,
     val primarySubUri: String? = null,
     val secondarySubUri: String? = null,
+    val primarySubName: String? = null,
+    val secondarySubName: String? = null,
     val resumePositionMs: Long = 0L,
     val initialOffsetMs: Long = 0L,
     val externalSubtitleChoices: List<ExternalSubHint> = emptyList(),
@@ -232,18 +232,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         viewModelScope.launch {
+            // Create/update the history row before subtitle loading so a successfully cached
+            // external subtitle can replace its temporary server/content URI deterministically.
+            saveHistoryRecord(request)
             if (request.sourceType == MediaSourceType.DEMO) {
                 loadDemoSubtitles()
             } else {
                 request.primarySubUri?.let { subUri ->
-                    val hintName = request.externalSubtitleChoices.firstOrNull { it.uri == subUri }?.name
+                    val hintName = request.primarySubName
+                        ?: request.externalSubtitleChoices.firstOrNull { it.uri == subUri }?.name
                     loadSubtitleUri(Uri.parse(subUri), isSecondary = false, customName = hintName)
                 }
                 request.secondarySubUri?.let { subUri ->
-                    loadSubtitleUri(Uri.parse(subUri), isSecondary = true)
+                    val hintName = request.secondarySubName
+                        ?: request.externalSubtitleChoices.firstOrNull { it.uri == subUri }?.name
+                    loadSubtitleUri(Uri.parse(subUri), isSecondary = true, customName = hintName)
                 }
             }
-            saveHistoryRecord(request)
             if (currentSettings.trackStudyStats && !statsVideoCounted) {
                 statsVideoCounted = true
                 statsRepo.recordVideoWatched()
@@ -283,16 +288,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 sourceUri = request.sourceUri,
                 sourceType = request.sourceType.name,
                 primarySubUri = request.primarySubUri ?: existing?.primarySubUri,
-                primarySubName = existing?.primarySubName,
+                primarySubName = request.primarySubName ?: existing?.primarySubName
+                    ?: request.externalSubtitleChoices.firstOrNull { it.uri == request.primarySubUri }?.name,
                 secondarySubUri = request.secondarySubUri ?: existing?.secondarySubUri,
-                secondarySubName = existing?.secondarySubName,
+                secondarySubName = request.secondarySubName ?: existing?.secondarySubName
+                    ?: request.externalSubtitleChoices.firstOrNull { it.uri == request.secondarySubUri }?.name,
                 lastPositionMs = request.resumePositionMs.takeIf { it > 0 } ?: (existing?.lastPositionMs ?: 0L),
                 durationMs = existing?.durationMs ?: 0L,
                 subtitleOffsetMs = request.initialOffsetMs,
                 lastPlayedAt = System.currentTimeMillis(),
                 totalWordCount = existing?.totalWordCount ?: 0,
                 knownWordCount = existing?.knownWordCount ?: 0,
-                knownPercent = existing?.knownPercent ?: 0
+                knownPercent = existing?.knownPercent ?: 0,
+                externalSubtitleChoicesJson = request.externalSubtitleChoices
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { ExternalSubtitlesCodec.encode(it) }
+                    ?: existing?.externalSubtitleChoicesJson
+                    ?: "[]"
             )
         )
     }
@@ -367,7 +379,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     token.reading?.takeIf { it.isNotBlank() }?.let(lookupKeys::add)
                 }
             }
-            if (keysByWord.isEmpty()) return@launch
+            if (keysByWord.isEmpty()) {
+                _uiState.update {
+                    it.copy(ankiStates = emptyMap(), episodeStats = EpisodeWordStats(), episodeStatsReady = false)
+                }
+                if (sourceUri.isNotBlank()) historyDao.updateWordStats(sourceUri, 0, 0, 0)
+                return@launch
+            }
             val ankiCount = try {
                 ankiRepo.count()
             } catch (cancelled: CancellationException) {
@@ -377,11 +395,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
                 return@launch
             }
-            if (ankiCount == 0) {
-                _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
-                return@launch
-            }
-            val knowledge = try {
+            val knowledge = if (ankiCount == 0) {
+                emptyMap()
+            } else try {
                 ankiRepo.knowledgeMap(keysByWord.values.flatten())
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -442,16 +458,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadSubtitleUri(uri: Uri, isSecondary: Boolean, customName: String? = null) {
+        val mediaAtRequest = _uiState.value
+        val sourceMediaUri = mediaAtRequest.sourceUri
+        val subtitleHeaders = activeCustomHeaders.toMap()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 val fileName = customName?.takeIf { it.isNotBlank() }
                     ?: resolveFileName(uri)
                     ?: "legenda.srt"
-                val bytes = if (scheme == "http" || scheme == "https") {
-                    downloadRemoteBytes(uri.toString(), activeCustomHeaders)
-                } else {
-                    app.contentResolver.openInputStream(uri)?.use { it.readLimitedSubtitleBytes() }
+                val bytes = when (scheme) {
+                    "http", "https" -> downloadRemoteBytes(uri.toString(), subtitleHeaders)
+                    "file" -> File(uri.path ?: error("Caminho de legenda inválido"))
+                        .inputStream().use { it.readLimitedSubtitleBytes() }
+                    else -> app.contentResolver.openInputStream(uri)?.use { it.readLimitedSubtitleBytes() }
                         ?: error("Não foi possível ler o arquivo de legenda.")
                 }
                 val text = decodeSubtitleBytes(bytes)
@@ -459,6 +479,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (parsed.cues.isEmpty()) {
                     error("Nenhuma fala encontrada em $fileName")
                 }
+                if (_uiState.value.sourceUri != sourceMediaUri) return@runCatching
+                // Keep a private copy so an external app/server URI (or temporary SAF grant)
+                // remains playable from history after its original access expires.
+                val historySubtitleUri = runCatching {
+                    persistSubtitleForHistory(bytes, fileName, uri, isSecondary, sourceMediaUri)
+                }.onFailure { error ->
+                    Log.w("PlayerViewModel", "Could not cache subtitle for history", error)
+                }.getOrDefault(uri)
 
                 if (!isSecondary) {
                     clearTokenCache()
@@ -473,53 +501,120 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
+                var isStillCurrent = false
                 _uiState.update { state ->
-                    if (isSecondary) {
-                        state.copy(
-                            secondaryTrack = parsed,
-                            statusMessage = "Legenda 2ª carregada: ${parsed.cues.size} falas"
-                        )
+                    if (state.sourceUri != sourceMediaUri) {
+                        state
                     } else {
-                        state.copy(
-                            primaryTrack = parsed,
-                            activeExternalSubUri = uri.toString(),
-                            useEmbeddedPrimarySub = false,
-                            primarySubDisabled = false,
-                            hasBitmapEmbeddedCue = false,
-                            activePrimaryIndex = -1,
-                            statusMessage = "Legenda carregada: ${parsed.cues.size} falas (${parsed.format.name})"
-                        )
+                        isStillCurrent = true
+                        if (isSecondary) {
+                            state.copy(
+                                secondaryTrack = parsed,
+                                statusMessage = "Legenda 2ª carregada: ${parsed.cues.size} falas"
+                            )
+                        } else {
+                            state.copy(
+                                primaryTrack = parsed,
+                                activeExternalSubUri = uri.toString(),
+                                useEmbeddedPrimarySub = false,
+                                primarySubDisabled = false,
+                                hasBitmapEmbeddedCue = false,
+                                activePrimaryIndex = -1,
+                                statusMessage = "Legenda carregada: ${parsed.cues.size} falas (${parsed.format.name})"
+                            )
+                        }
                     }
                 }
+                if (!isStillCurrent) return@runCatching
 
                 if (!isSecondary) {
                     onCommandDisableEmbeddedSub?.invoke()
                 }
 
                 // Atualiza histórico com URI da legenda
-                val src = _uiState.value.sourceUri
+                val src = sourceMediaUri
                 if (src.isNotBlank()) {
                     val existing = historyDao.findByUri(src)
-                    if (existing != null) {
-                        historyDao.upsert(
-                            if (isSecondary) {
-                                existing.copy(secondarySubUri = uri.toString(), secondarySubName = fileName)
-                            } else {
-                                existing.copy(primarySubUri = uri.toString(), primarySubName = fileName)
-                            }
+                    val base = existing ?: MediaHistoryEntity(
+                        title = mediaAtRequest.title,
+                        sourceUri = src,
+                        sourceType = mediaAtRequest.sourceType.name,
+                        lastPositionMs = mediaAtRequest.positionMs,
+                        durationMs = mediaAtRequest.durationMs,
+                        subtitleOffsetMs = mediaAtRequest.subtitleOffsetMs,
+                        externalSubtitleChoicesJson = ExternalSubtitlesCodec.encode(mediaAtRequest.externalSubChoices)
+                    )
+                    val updated = if (isSecondary) {
+                        base.copy(
+                            secondarySubUri = historySubtitleUri.toString(),
+                            secondarySubName = fileName
+                        )
+                    } else {
+                        base.copy(
+                            primarySubUri = historySubtitleUri.toString(),
+                            primarySubName = fileName
                         )
                     }
+                    historyDao.upsert(updated)
                 }
 
+                if (_uiState.value.sourceUri != sourceMediaUri) return@runCatching
                 if (!isSecondary) {
-                    computeEpisodeStats(parsed, _uiState.value.sourceUri)
+                    computeEpisodeStats(parsed, sourceMediaUri)
                 }
                 val cur = _uiState.value
                 onPlaybackTick(cur.positionMs, cur.durationMs, forceRefresh = true)
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Erro na legenda: ${err.message}") }
+                if (err is CancellationException) throw err
+                if (_uiState.value.sourceUri == sourceMediaUri) {
+                    _uiState.update { it.copy(statusMessage = "Erro na legenda: ${err.message}") }
+                }
             }
         }
+    }
+
+    private fun persistSubtitleForHistory(
+        bytes: ByteArray,
+        fileName: String,
+        sourceUri: Uri,
+        isSecondary: Boolean,
+        sourceMediaUri: String
+    ): Uri {
+        val cacheDir = File(app.filesDir, "history_subtitles")
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+            error("Não foi possível criar o cache de legendas")
+        }
+
+        if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+            val sourceFile = sourceUri.path?.let(::File)
+            if (sourceFile != null && sourceFile.canonicalFile.parentFile == cacheDir.canonicalFile) {
+                return sourceUri
+            }
+        }
+
+        val extension = fileName.substringAfterLast('.', "")
+            .lowercase()
+            .filter(Char::isLetterOrDigit)
+            .take(8)
+            .ifBlank { "sub" }
+        val slot = if (isSecondary) "secondary" else "primary"
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest("$sourceMediaUri|$slot".toByteArray(Charsets.UTF_8))
+            .take(16)
+            .joinToString("") { Integer.toHexString(it.toInt() and 0xFF).padStart(2, '0') }
+        val destination = File(cacheDir, "$key.$extension")
+        val alreadyMatches = destination.isFile && destination.length() == bytes.size.toLong() &&
+            runCatching { destination.inputStream().use { it.readLimitedSubtitleBytes().contentEquals(bytes) } }
+                .getOrDefault(false)
+        if (!alreadyMatches) {
+            val temporary = File(cacheDir, ".$key.tmp")
+            temporary.outputStream().use { it.write(bytes) }
+            if (!temporary.renameTo(destination)) {
+                temporary.copyTo(destination, overwrite = true)
+                temporary.delete()
+            }
+        }
+        return Uri.fromFile(destination)
     }
 
     private fun downloadRemoteBytes(urlStr: String, headers: Map<String, String>): ByteArray {
@@ -554,6 +649,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(youtubeError = message) }
     }
 
+    fun setAnkiColoringEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.update { it.copy(useAnkiKnowledge = enabled) }
+            if (!enabled) {
+                _uiState.update { it.copy(ankiStates = emptyMap()) }
+            } else {
+                settings.first { it.useAnkiKnowledge }
+                val current = _uiState.value
+                refreshAnkiStates(current.activeTokens)
+                current.primaryTrack?.takeIf { !current.useEmbeddedPrimarySub }?.let { track ->
+                    computeEpisodeStats(track, current.sourceUri)
+                }
+            }
+            showToast(if (enabled) "Cores do Anki ativadas" else "Cores do Anki desativadas")
+        }
+    }
+
     fun toggleSubtitleBackground() {
         viewModelScope.launch {
             var nextState = true
@@ -575,11 +687,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             _uiState.update { state ->
                 state.copy(
-                    showControls = if (enabled) false else state.showControls,
                     statusMessage = if (enabled) {
-                        "Legendas serão ocultadas junto dos controles"
+                        "Legendas acompanham os controles"
                     } else {
-                        "Legendas permanecem visíveis"
+                        "Legendas permanecem visíveis com os controles ocultos"
                     }
                 )
             }

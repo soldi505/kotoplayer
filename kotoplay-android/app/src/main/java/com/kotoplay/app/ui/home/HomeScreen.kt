@@ -1,10 +1,14 @@
 package com.kotoplay.app.ui.home
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -54,7 +59,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,11 +72,21 @@ import com.kotoplay.app.KotoPlayApp
 import com.kotoplay.app.data.db.MediaHistoryEntity
 import com.kotoplay.app.data.subtitle.formatTimestamp
 import com.kotoplay.app.domain.japanese.YouTubeUrlUtils
+import com.kotoplay.app.ui.player.ExternalSubHint
+import com.kotoplay.app.ui.player.ExternalSubtitlesCodec
 import com.kotoplay.app.ui.player.MediaLaunchRequest
 import com.kotoplay.app.ui.player.MediaSourceType
 import com.kotoplay.app.ui.theme.KotoColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -340,8 +357,11 @@ fun HomeScreen(
                                 sourceType = type,
                                 primarySubUri = item.primarySubUri,
                                 secondarySubUri = item.secondarySubUri,
+                                primarySubName = item.primarySubName,
+                                secondarySubName = item.secondarySubName,
                                 resumePositionMs = item.lastPositionMs,
-                                initialOffsetMs = item.subtitleOffsetMs
+                                initialOffsetMs = item.subtitleOffsetMs,
+                                externalSubtitleChoices = historySubtitleChoices(item)
                             )
                         )
                     },
@@ -498,6 +518,12 @@ private fun HistoryRow(
     val progress = if (entry.durationMs > 0L) {
         (entry.lastPositionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val known = entry.knownWordCount.coerceIn(0, entry.totalWordCount.coerceAtLeast(0))
+    val total = entry.totalWordCount.coerceAtLeast(0)
+    val unknown = (total - known).coerceAtLeast(0)
+    val knownPercent = entry.knownPercent.coerceIn(0, 100)
+    val unknownPercent = (100 - knownPercent).coerceAtLeast(0)
+    val subtitleChoices = ExternalSubtitlesCodec.decode(entry.externalSubtitleChoicesJson)
 
     Column(
         modifier = Modifier
@@ -508,20 +534,8 @@ private fun HistoryRow(
             .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(KotoColors.InkCard),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.OndemandVideo,
-                    contentDescription = null,
-                    tint = if (entry.sourceType == "YOUTUBE") KotoColors.Vermilion else KotoColors.Amber
-                )
-            }
+        Row(verticalAlignment = Alignment.Top) {
+            HistoryThumbnail(entry)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -529,23 +543,73 @@ private fun HistoryRow(
                     color = KotoColors.TextPrimary,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 val info = buildString {
-                    append(entry.sourceType)
+                    append(entry.sourceType.lowercase().replaceFirstChar { it.uppercase() })
                     if (entry.durationMs > 0L) {
                         append(" • ${formatTimestamp(entry.lastPositionMs)} / ${formatTimestamp(entry.durationMs)}")
                     }
-                    entry.primarySubName?.let { append(" • $it") }
+                    if (entry.lastPlayedAt > 0L) {
+                        val date = DateFormat.getDateTimeInstance(
+                            DateFormat.SHORT,
+                            DateFormat.SHORT,
+                            Locale.getDefault()
+                        ).format(Date(entry.lastPlayedAt))
+                        append(" • $date")
+                    }
                 }
                 Text(
                     text = info,
                     color = KotoColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
+                    fontSize = 11.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subtitleInfo = listOfNotNull(
+                    entry.primarySubName?.takeIf { it.isNotBlank() }?.let { "JP: $it" },
+                    entry.secondarySubName?.takeIf { it.isNotBlank() }?.let { "2ª: $it" }
+                ).joinToString(" • ").ifBlank {
+                    subtitleChoices.size.takeIf { it > 0 }?.let { "Legendas do servidor: $it opção(ões)" }.orEmpty()
+                }
+                if (subtitleInfo.isNotBlank()) {
+                    Text(
+                        text = subtitleInfo,
+                        color = KotoColors.TextMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (total > 0) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = "Anki: $known/$total conhecidas ($knownPercent%) · $unknown desconhecidas ($unknownPercent%)",
+                        color = KotoColors.Matcha,
+                        fontSize = 10.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LinearProgressIndicator(
+                        progress = { knownPercent / 100f },
+                        color = KotoColors.Matcha,
+                        trackColor = KotoColors.InkElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                } else if (entry.primarySubUri == null && subtitleChoices.isEmpty()) {
+                    Text(
+                        text = "Carregue uma legenda para ver a análise de vocabulário do episódio.",
+                        color = KotoColors.TextMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remover", tint = KotoColors.TextMuted)
@@ -564,6 +628,150 @@ private fun HistoryRow(
             )
         }
     }
+}
+
+@Composable
+private fun HistoryThumbnail(entry: MediaHistoryEntity) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.sourceUri) {
+        value = withContext(Dispatchers.IO) { loadHistoryThumbnail(context, entry) }
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 96.dp, height = 66.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(KotoColors.InkCard),
+        contentAlignment = Alignment.Center
+    ) {
+        val cover = bitmap
+        if (cover != null) {
+            Image(
+                bitmap = cover.asImageBitmap(),
+                contentDescription = "Capa de ${entry.title}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.OndemandVideo,
+                contentDescription = "Vídeo sem miniatura disponível",
+                tint = if (entry.sourceType == "YOUTUBE") KotoColors.Vermilion else KotoColors.Amber,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+    }
+}
+
+private fun loadHistoryThumbnail(context: android.content.Context, entry: MediaHistoryEntity): Bitmap? {
+    val cacheName = stableThumbnailHash(entry.sourceUri)
+    val cacheFile = File(context.cacheDir, "history_cover_$cacheName.jpg")
+    if (cacheFile.isFile) {
+        BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { return it }
+    }
+
+    val bitmap = if (entry.sourceType == "YOUTUBE") {
+        loadYouTubeThumbnail(entry.sourceUri)
+    } else {
+        extractVideoFrame(context, entry.sourceUri)
+    } ?: return null
+
+    runCatching {
+        cacheFile.outputStream().use { stream -> bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream) }
+    }
+    return bitmap
+}
+
+private fun extractVideoFrame(context: android.content.Context, sourceUri: String): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        val uri = Uri.parse(sourceUri)
+        if (uri.scheme == "http" || uri.scheme == "https" || uri.scheme == "rtsp") {
+            retriever.setDataSource(sourceUri, emptyMap())
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let(::scaleThumbnail)
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+private fun loadYouTubeThumbnail(sourceUri: String): Bitmap? {
+    val videoId = YouTubeUrlUtils.extractVideoId(sourceUri) ?: return null
+    for (quality in listOf("hqdefault", "mqdefault", "default")) {
+        val connection = runCatching {
+            (URL("https://img.youtube.com/vi/$videoId/$quality.jpg").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                instanceFollowRedirects = true
+            }
+        }.getOrNull() ?: continue
+        try {
+            if (connection.responseCode !in 200..299) continue
+            val bytes = connection.inputStream.use { it.readBytesUpTo(4 * 1024 * 1024) } ?: continue
+            decodeThumbnail(bytes)?.let { return it }
+        } catch (_: Exception) {
+            // Try the next thumbnail quality; the history row still has a video icon fallback.
+        } finally {
+            connection.disconnect()
+        }
+    }
+    return null
+}
+
+private fun java.io.InputStream.readBytesUpTo(maxBytes: Int): ByteArray? {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    var total = 0
+    while (true) {
+        val read = read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) return null
+        output.write(buffer, 0, read)
+    }
+    return output.toByteArray()
+}
+
+private fun decodeThumbnail(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > 640 || bounds.outHeight / sample > 360) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.let(::scaleThumbnail)
+}
+
+private fun scaleThumbnail(bitmap: Bitmap): Bitmap {
+    val scale = minOf(1f, 640f / bitmap.width.coerceAtLeast(1), 360f / bitmap.height.coerceAtLeast(1))
+    if (scale >= 1f) return bitmap
+    val scaled = Bitmap.createScaledBitmap(
+        bitmap,
+        (bitmap.width * scale).toInt().coerceAtLeast(1),
+        (bitmap.height * scale).toInt().coerceAtLeast(1),
+        true
+    )
+    if (scaled !== bitmap) bitmap.recycle()
+    return scaled
+}
+
+private fun stableThumbnailHash(value: String): String = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray(Charsets.UTF_8))
+    .take(12)
+    .joinToString("") { Integer.toHexString(it.toInt() and 0xFF).padStart(2, '0') }
+
+private fun historySubtitleChoices(entry: MediaHistoryEntity): List<ExternalSubHint> {
+    val choices = LinkedHashMap<String, ExternalSubHint>()
+    ExternalSubtitlesCodec.decode(entry.externalSubtitleChoicesJson).forEach { choices[it.uri] = it }
+    listOf(entry.primarySubUri to entry.primarySubName).forEach { (uri, name) ->
+        if (!uri.isNullOrBlank() && uri !in choices) {
+            choices[uri] = ExternalSubHint(uri, name?.takeIf { it.isNotBlank() } ?: "Legenda salva")
+        }
+    }
+    return choices.values.toList()
 }
 
 private fun resolveName(context: android.content.Context, uri: Uri): String? {
