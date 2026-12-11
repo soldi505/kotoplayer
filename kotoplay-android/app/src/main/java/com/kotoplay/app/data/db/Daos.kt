@@ -198,8 +198,8 @@ interface AnkiWordDao {
     @Query("SELECT state, COUNT(*) as count FROM anki_words GROUP BY state")
     suspend fun countsByState(): List<StateCount>
 
-    @Query("SELECT * FROM anki_words WHERE expression IN (:expressions)")
-    suspend fun findByExpressions(expressions: List<String>): List<AnkiWordEntity>
+    @Query("SELECT * FROM anki_words WHERE expression IN (:keys) OR reading IN (:keys)")
+    suspend fun findByExpressionsOrReadings(keys: List<String>): List<AnkiWordEntity>
 
     @Query("SELECT * FROM anki_words WHERE expression = :expression LIMIT 1")
     suspend fun findOne(expression: String): AnkiWordEntity?

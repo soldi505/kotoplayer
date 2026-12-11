@@ -304,34 +304,52 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch(Dispatchers.IO) {
             val map = ankiRepo.knowledgeMap(expressions)
-            _uiState.update { it.copy(ankiStates = map) }
+            if (!settings.value.useAnkiKnowledge || map.isEmpty()) return@launch
+            _uiState.update { current -> current.copy(ankiStates = current.ankiStates + map) }
         }
+    }
+
+    private fun refreshAnkiStates(tokens: List<SubtitleToken>) {
+        val keys = tokens.asSequence()
+            .filterNot { it.isPunctuation }
+            .flatMap { sequenceOf(it.baseForm, it.surface, it.reading) }
+            .filterNotNull()
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+        if (keys.isNotEmpty()) refreshAnkiStates(keys)
     }
 
     /** Calcula quantas palavras únicas do episódio o usuário sabe (Migaku %). */
     fun computeEpisodeStats(track: SubtitleTrackData, sourceUri: String) {
         episodeStatsJob?.cancel()
         episodeStatsJob = viewModelScope.launch(Dispatchers.IO) {
-            val unique = LinkedHashSet<String>()
+            val keysByWord = LinkedHashMap<String, LinkedHashSet<String>>()
             for (cue in track.cues) {
                 if (cue.text.isBlank()) continue
                 val tokens = getCachedTokens(cue.text) ?: dictRepo.tokenizeSubtitle(cue.text)
                 putCachedTokens(cue.text, tokens)
-                for (t in tokens) {
-                    if (t.isPunctuation) continue
-                    val key = t.baseForm ?: t.surface
-                    if (key.isNotBlank()) unique.add(key)
+                for (token in tokens) {
+                    if (token.isPunctuation) continue
+                    val key = token.baseForm?.takeIf { it.isNotBlank() } ?: token.surface
+                    if (key.isBlank()) continue
+                    val lookupKeys = keysByWord.getOrPut(key) { LinkedHashSet() }
+                    lookupKeys.add(key)
+                    token.baseForm?.takeIf { it.isNotBlank() }?.let(lookupKeys::add)
+                    token.surface.takeIf { it.isNotBlank() }?.let(lookupKeys::add)
+                    token.reading?.takeIf { it.isNotBlank() }?.let(lookupKeys::add)
                 }
             }
-            if (unique.isEmpty()) return@launch
+            if (keysByWord.isEmpty()) return@launch
             if (ankiRepo.count() == 0) {
                 _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
                 return@launch
             }
-            val knowledge = ankiRepo.knowledgeMap(unique)
+            val knowledge = ankiRepo.knowledgeMap(keysByWord.values.flatten())
             var mature = 0; var young = 0; var learning = 0; var newW = 0
-            for (w in unique) {
-                when (knowledge[w]) {
+            for (lookupKeys in keysByWord.values) {
+                val state = lookupKeys.firstNotNullOfOrNull { knowledge[it] }
+                when (state) {
                     AnkiState.MATURE -> mature++
                     AnkiState.YOUNG -> young++
                     AnkiState.LEARNING -> learning++
@@ -340,7 +358,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     AnkiState.SUSPENDED -> { /* ignora suspensas */ }
                 }
             }
-            val total = unique.size
+            val total = keysByWord.size
             val known = mature + young
             val unknown = (total - known - learning - newW).coerceAtLeast(0)
             val stats = EpisodeWordStats(
@@ -503,6 +521,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Alterna em reprodução a preferência persistida de ocultar as legendas junto dos controles. */
+    fun toggleSubtitlesFollowControls() {
+        viewModelScope.launch {
+            var enabled = false
+            prefs.update {
+                enabled = !it.subtitlesFollowControls
+                it.copy(subtitlesFollowControls = enabled)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    showControls = if (enabled) false else state.showControls,
+                    statusMessage = if (enabled) {
+                        "Legendas serão ocultadas junto dos controles"
+                    } else {
+                        "Legendas permanecem visíveis"
+                    }
+                )
+            }
+        }
+    }
+
     fun cycleSubtitleOutline() {
         viewModelScope.launch {
             var nextMode = SubtitleOutlineMode.SOFT
@@ -643,6 +682,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     hasBitmapEmbeddedCue = false
                 )
             }
+            refreshAnkiStates(cached)
             return
         }
 
@@ -650,10 +690,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         embeddedTokenizeJob = viewModelScope.launch {
             val tokens = dictRepo.tokenizeSubtitle(cleaned)
             putCachedTokens(cleaned, tokens)
+            var isStillCurrent = false
             _uiState.update { cur ->
                 if (cur.primarySubDisabled || (cur.primaryTrack != null && !cur.useEmbeddedPrimarySub)) {
                     cur
                 } else {
+                    isStillCurrent = true
                     cur.copy(
                         embeddedCueText = cleaned,
                         activeTokens = tokens,
@@ -662,6 +704,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+            if (isStillCurrent) refreshAnkiStates(tokens)
         }
     }
 
@@ -751,6 +794,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (cachedForNew == null) {
                     requestTokenization(newCueText)
+                } else {
+                    refreshAnkiStates(cachedForNew)
                 }
                 prefetchUpcomingCues(cues, newPrimaryIdx)
             } else {
@@ -770,22 +815,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun requestTokenization(text: String) {
         getCachedTokens(text)?.let { cached ->
+            var isStillCurrent = false
             _uiState.update { cur ->
                 if (currentPrimarySubtitleText(cur) == text) {
+                    isStillCurrent = true
                     cur.copy(activeTokens = cached, activeTokensText = text)
                 } else cur
             }
+            if (isStillCurrent) refreshAnkiStates(cached)
             return
         }
         tokenizeJob?.cancel()
         tokenizeJob = viewModelScope.launch {
             val tokens = dictRepo.tokenizeSubtitle(text)
             putCachedTokens(text, tokens)
+            var isStillCurrent = false
             _uiState.update { cur ->
                 if (currentPrimarySubtitleText(cur) == text) {
+                    isStillCurrent = true
                     cur.copy(activeTokens = tokens, activeTokensText = text)
                 } else cur
             }
+            if (isStillCurrent) refreshAnkiStates(tokens)
         }
     }
 

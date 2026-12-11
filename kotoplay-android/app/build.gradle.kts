@@ -100,6 +100,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    // Modern Anki packages store their collection in a Zstandard-compressed .anki21b file.
+    implementation("com.github.luben:zstd-jni:${libs.versions.zstd.get()}@aar")
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)

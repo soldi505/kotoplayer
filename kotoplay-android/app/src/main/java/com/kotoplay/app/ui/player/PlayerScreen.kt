@@ -484,6 +484,7 @@ fun PlayerScreen(
                 )
             }
             builder.build().apply {
+                applyJapaneseAudioPreference(this, playerSettings.preferJapaneseAudio)
                 setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
                 prepare()
                 if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
@@ -494,6 +495,10 @@ fun PlayerScreen(
 
     LaunchedEffect(exoPlayer, playerSettings.pauseOnAudioNoisy) {
         exoPlayer?.setHandleAudioBecomingNoisy(playerSettings.pauseOnAudioNoisy)
+    }
+
+    LaunchedEffect(exoPlayer, playerSettings.preferJapaneseAudio) {
+        exoPlayer?.applyJapaneseAudioPreference(playerSettings.preferJapaneseAudio)
     }
 
     DisposableEffect(exoPlayer) {
@@ -1208,6 +1213,26 @@ fun PlayerScreen(
                             onClick = {
                                 showMoreMenu = false
                                 viewModel.cycleSecondaryMode()
+                                bumpInteraction()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (playerSettings.subtitlesFollowControls) {
+                                        "Ocultar legendas com controles: Ligado"
+                                    } else {
+                                        "Ocultar legendas com controles: Desligado"
+                                    },
+                                    color = KotoColors.TextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.ClosedCaption, null, tint = KotoColors.Amber)
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.toggleSubtitlesFollowControls()
                                 bumpInteraction()
                             }
                         )
@@ -2345,6 +2370,13 @@ private fun DemoSceneBackdrop(positionMs: Long) {
             )
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun ExoPlayer.applyJapaneseAudioPreference(enabled: Boolean) {
+    trackSelectionParameters = trackSelectionParameters.buildUpon()
+        .setPreferredAudioLanguage(if (enabled) "ja" else null)
+        .build()
 }
 
 @OptIn(UnstableApi::class)

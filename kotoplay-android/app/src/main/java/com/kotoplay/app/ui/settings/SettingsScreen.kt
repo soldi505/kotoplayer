@@ -374,7 +374,7 @@ fun SettingsScreen() {
                 )
                 SwitchRow(
                     title = "Mostrar legendas junto com os controles",
-                    subtitle = "Ao ocultar os controles, oculta as legendas também; toque para mostrar ambos",
+                    subtitle = "Ao ocultar os controles, oculta as legendas também; essa opção também fica no menu do player",
                     checked = settings.subtitlesFollowControls,
                     onCheckedChange = { c -> updatePrefs { it.copy(subtitlesFollowControls = c) } }
                 )
@@ -383,6 +383,12 @@ fun SettingsScreen() {
                     subtitle = "Esconde os botões automaticamente após 4 segundos",
                     checked = settings.autoHideControls,
                     onCheckedChange = { c -> updatePrefs { it.copy(autoHideControls = c) } }
+                )
+                SwitchRow(
+                    title = "Preferir áudio japonês",
+                    subtitle = "Seleciona uma faixa em japonês ao abrir o vídeo quando houver; desative para usar a escolha padrão",
+                    checked = settings.preferJapaneseAudio,
+                    onCheckedChange = { c -> updatePrefs { it.copy(preferJapaneseAudio = c) } }
                 )
                 SwitchRow(
                     title = "Pausar ao desconectar fones",

@@ -71,6 +71,7 @@ data class PlayerSettings(
     val showCenterSeekButtons: Boolean = true,
     val autoHideControls: Boolean = true,
     val subtitlesFollowControls: Boolean = false,
+    val preferJapaneseAudio: Boolean = true,
     val pauseOnAudioNoisy: Boolean = true
 )
 
@@ -112,6 +113,7 @@ class PlayerPreferences(private val context: Context) {
         val CENTER_SEEK_BTNS = booleanPreferencesKey("show_center_seek_buttons")
         val AUTO_HIDE_CTRL = booleanPreferencesKey("auto_hide_controls")
         val SUBTITLES_FOLLOW_CTRL = booleanPreferencesKey("subtitles_follow_controls")
+        val PREFER_JAPANESE_AUDIO = booleanPreferencesKey("prefer_japanese_audio")
         val PAUSE_AUDIO_NOISY = booleanPreferencesKey("pause_on_audio_noisy")
     }
 
@@ -154,6 +156,7 @@ class PlayerPreferences(private val context: Context) {
             showCenterSeekButtons = prefs[Keys.CENTER_SEEK_BTNS] ?: true,
             autoHideControls = prefs[Keys.AUTO_HIDE_CTRL] ?: true,
             subtitlesFollowControls = prefs[Keys.SUBTITLES_FOLLOW_CTRL] ?: false,
+            preferJapaneseAudio = prefs[Keys.PREFER_JAPANESE_AUDIO] ?: true,
             pauseOnAudioNoisy = prefs[Keys.PAUSE_AUDIO_NOISY] ?: true
         )
     }
@@ -197,6 +200,7 @@ class PlayerPreferences(private val context: Context) {
             prefs[Keys.CENTER_SEEK_BTNS] = next.showCenterSeekButtons
             prefs[Keys.AUTO_HIDE_CTRL] = next.autoHideControls
             prefs[Keys.SUBTITLES_FOLLOW_CTRL] = next.subtitlesFollowControls
+            prefs[Keys.PREFER_JAPANESE_AUDIO] = next.preferJapaneseAudio
             prefs[Keys.PAUSE_AUDIO_NOISY] = next.pauseOnAudioNoisy
         }
     }

@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DailyStatsEntity::class,
         AnkiWordEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class KotoDatabase : RoomDatabase() {
@@ -44,6 +44,12 @@ abstract class KotoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_anki_words_reading ON anki_words (reading)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: KotoDatabase? = null
 
@@ -54,7 +60,7 @@ abstract class KotoDatabase : RoomDatabase() {
                     KotoDatabase::class.java,
                     "kotoplay.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

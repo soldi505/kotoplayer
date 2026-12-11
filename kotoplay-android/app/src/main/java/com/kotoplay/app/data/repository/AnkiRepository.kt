@@ -2,17 +2,22 @@ package com.kotoplay.app.data.repository
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.github.luben.zstd.ZstdInputStream
 import com.kotoplay.app.data.db.AnkiWordEntity
 import com.kotoplay.app.data.db.KotoDatabase
 import com.kotoplay.app.domain.japanese.AnkiState
-import com.kotoplay.app.domain.japanese.KanaUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 data class AnkiImportResult(
@@ -25,6 +30,11 @@ class AnkiRepository(
     private val context: Context,
     private val db: KotoDatabase
 ) {
+    private companion object {
+        const val MAX_COLLECTION_COMPRESSED_BYTES = 256L * 1024 * 1024
+        const val MAX_COLLECTION_UNCOMPRESSED_BYTES = 512L * 1024 * 1024
+    }
+
     val wordsFlow: Flow<List<AnkiWordEntity>> = db.ankiWordDao().observeAll()
     val countFlow: Flow<Int> = db.ankiWordDao().observeCount()
 
@@ -39,23 +49,46 @@ class AnkiRepository(
         map
     }
 
-    /** Mapa expressão -> estado para colorir a legenda. */
+    /** Mapa expressão/leitura -> estado para colorir a legenda. */
     suspend fun knowledgeMap(expressions: Collection<String>): Map<String, AnkiState> =
         withContext(Dispatchers.IO) {
-            if (expressions.isEmpty()) return@withContext emptyMap()
-            val distinct = expressions.distinct()
-            val rows = distinct.chunked(500).flatMap { db.ankiWordDao().findByExpressions(it) }
-            val map = HashMap<String, AnkiState>(rows.size * 2)
-            for (r in rows) {
-                map[r.expression] = AnkiState.fromDb(r.state)
-                // Também indexa pela leitura (hiragana) para casar com baseForm/surface
-                if (r.reading.isNotEmpty()) {
-                    map.putIfAbsent(r.reading, AnkiState.fromDb(r.state))
-                    map.putIfAbsent(KanaUtils.katakanaToHiragana(r.reading), AnkiState.fromDb(r.state))
+            val queryKeys = expressions.flatMap(::ankiLookupAliases).distinct()
+            if (queryKeys.isEmpty()) return@withContext emptyMap()
+
+            // Cada chave ocupa dois parâmetros na consulta (expression OR reading).
+            val rows = queryKeys.chunked(400)
+                .flatMap { db.ankiWordDao().findByExpressionsOrReadings(it) }
+                .distinctBy { it.id }
+            val expressionStates = HashMap<String, AnkiState>(rows.size * 2)
+            val readingStates = HashMap<String, AnkiState>(rows.size * 2)
+
+            fun addAliases(target: MutableMap<String, AnkiState>, key: String, state: AnkiState) {
+                for (alias in ankiLookupAliases(key)) {
+                    val previous = target[alias]
+                    if (previous == null || ankiStatePriority(state) > ankiStatePriority(previous)) {
+                        target[alias] = state
+                    }
                 }
             }
-            map
+
+            for (row in rows) {
+                val state = AnkiState.fromDb(row.state)
+                addAliases(expressionStates, row.expression, state)
+                addAliases(readingStates, row.reading, state)
+            }
+
+            // Exact expression matches take precedence over ambiguous homophones.
+            readingStates.putAll(expressionStates)
+            readingStates
         }
+
+    private fun ankiStatePriority(state: AnkiState): Int = when (state) {
+        AnkiState.MATURE -> 5
+        AnkiState.YOUNG -> 4
+        AnkiState.LEARNING -> 3
+        AnkiState.NEW -> 2
+        AnkiState.SUSPENDED -> 1
+    }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         db.ankiWordDao().clearAll()
@@ -63,14 +96,14 @@ class AnkiRepository(
 
     /**
      * Importa um arquivo do Anki. Suporta:
-     * - .apkg (ZIP com collection.anki2)
-     * - .anki2 (SQLite direto)
+     * - .apkg/.colpkg (incluindo collection.anki21b compactada em Zstandard)
+     * - .anki2/.anki21 (SQLite) e .anki21b (SQLite compactada em Zstandard)
      * - .csv / .tsv / .txt (exportação "Notes in Plain Text" do Anki)
      * - .json (lista de {expression, reading, interval, reps, state})
      */
     suspend fun importFile(stream: InputStream, fileName: String): AnkiImportResult =
         withContext(Dispatchers.IO) {
-            val lower = fileName.lowercase()
+            val lower = fileName.lowercase(Locale.ROOT)
             val bytes = stream.readBytes()
             if (bytes.isEmpty()) return@withContext AnkiImportResult(0, 0, "Arquivo vazio")
 
@@ -78,7 +111,8 @@ class AnkiRepository(
                 lower.endsWith(".json") -> parseJson(bytes.toString(Charsets.UTF_8))
                 lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".txt") ->
                     parseDelimited(bytes.toString(Charsets.UTF_8))
-                lower.endsWith(".anki2") -> parseAnki2Bytes(bytes)
+                lower.endsWith(".anki2") || lower.endsWith(".anki21") -> parseAnki2Bytes(bytes)
+                lower.endsWith(".anki21b") -> parseZstdCollectionBytes(bytes)
                 lower.endsWith(".apkg") || lower.endsWith(".colpkg") -> parseApkgBytes(bytes)
                 // Sem extensão conhecida: tenta JSON, depois delimitado, depois apkg
                 else -> runCatching { parseJson(bytes.toString(Charsets.UTF_8)) }
@@ -88,7 +122,7 @@ class AnkiRepository(
             if (entities.isEmpty()) {
                 return@withContext AnkiImportResult(
                     0, 0,
-                    "Nenhuma palavra encontrada. Exporte do Anki como .apkg (com 'Support older Anki versions') ou como texto (.txt/.csv)."
+                    "Nenhuma palavra japonesa encontrada. Verifique se o pacote contém notas de vocabulário ou importe uma exportação .txt/.csv."
                 )
             }
 
@@ -129,7 +163,7 @@ class AnkiRepository(
             }
             out.add(
                 AnkiWordEntity(
-                    expression = cleanField(expr),
+                    expression = cleanAnkiExpression(expr),
                     reading = cleanField(reading),
                     state = state.name,
                     intervalDays = interval,
@@ -160,7 +194,7 @@ class AnkiRepository(
         val out = ArrayList<AnkiWordEntity>()
         var startIdx = 0
         // Cabeçalho opcional
-        val lowerFirst = first.lowercase()
+        val lowerFirst = first.lowercase(Locale.ROOT)
         if ("expression" in lowerFirst || "word" in lowerFirst || "japanese" in lowerFirst || "front" in lowerFirst) {
             startIdx = 1
         }
@@ -168,11 +202,10 @@ class AnkiRepository(
         for (i in startIdx until lines.size) {
             val cols = splitDelimited(lines[i], delim)
             if (cols.isEmpty()) continue
-            val expr = cleanField(cols[0])
+            val noteFields = selectAnkiNoteFields(emptyList(), cols)
+            val expr = noteFields.expression
             if (expr.isBlank()) continue
-            // Segunda coluna: leitura se tiver kana, senão significado (ignora)
-            val second = if (cols.size > 1) cleanField(cols[1]) else ""
-            val reading = if (second.isNotEmpty() && second.any { (KanaUtils.isHiragana(it) || KanaUtils.isKatakana(it)) }) second else ""
+            val reading = noteFields.reading
             // Tenta achar intervalo/reps em colunas numéricas extras
             var interval = 0
             var reps = 0
@@ -224,37 +257,151 @@ class AnkiRepository(
     // ---------- .apkg (ZIP) ----------
 
     private fun parseApkgBytes(bytes: ByteArray): List<AnkiWordEntity> {
-        var anki2Bytes: ByteArray? = null
-        var found21b = false
-        ZipInputStream(bytes.inputStream()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val name = entry.name.lowercase()
-                when {
-                    name.endsWith("collection.anki2") -> anki2Bytes = zip.readBytes()
-                    name.endsWith("collection.anki21b") -> found21b = true
-                    name.endsWith("collection.anki21") -> {
-                        // anki21 pode ser SQLite direto em versões antigas; tenta usar
-                        if (anki2Bytes == null) anki2Bytes = zip.readBytes()
+        val temporaryFiles = mutableListOf<File>()
+        var legacyCollection: File? = null
+        var sqlite21Collection: File? = null
+        var zstd21Collection: File? = null
+
+        try {
+            ZipInputStream(bytes.inputStream()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
+                    val maxBytes = when (name) {
+                        "collection.anki21b" -> MAX_COLLECTION_COMPRESSED_BYTES
+                        "collection.anki21", "collection.anki2" -> MAX_COLLECTION_UNCOMPRESSED_BYTES
+                        else -> 0L
                     }
+                    if (maxBytes > 0L) {
+                        if (entry.size > maxBytes) {
+                            throw IllegalArgumentException("A coleção Anki excede o limite de tamanho suportado.")
+                        }
+                        val extracted = File.createTempFile("koto-anki-collection-", ".tmp", context.cacheDir)
+                        temporaryFiles += extracted
+                        FileOutputStream(extracted).use { output -> copyLimited(zip, output, maxBytes) }
+                        when (name) {
+                            "collection.anki21b" -> zstd21Collection = extracted
+                            "collection.anki21" -> sqlite21Collection = extracted
+                            "collection.anki2" -> legacyCollection = extracted
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
             }
-        }
-        if (found21b) {
-            throw IllegalArgumentException("Pacote Anki moderno não suportado. Exporte com suporte a versões antigas e inclua o progresso de agendamento.")
-        }
-        if (anki2Bytes == null) {
-            if (found21b) {
-                throw IllegalArgumentException(
-                    "Este .apkg usa o formato novo (anki21b/zstd), que não consigo ler. " +
-                        "No Anki, exporte de novo marcando 'Support older Anki versions' ou exporte como .anki2."
+
+            // Prefer the full modern collection. Some packages also carry a tiny legacy
+            // placeholder, which can contain only the introductory card.
+            val collectionFile = when {
+                zstd21Collection != null -> {
+                    val expanded = decompressZstdCollection(zstd21Collection!!)
+                    temporaryFiles.add(expanded)
+                    expanded
+                }
+                sqlite21Collection != null -> sqlite21Collection
+                legacyCollection != null -> legacyCollection
+                else -> throw IllegalArgumentException(
+                    "Arquivo .apkg sem collection.anki2, collection.anki21 ou collection.anki21b."
                 )
             }
-            throw IllegalArgumentException("Arquivo .apkg sem collection.anki2 (não é um pacote Anki válido?)")
+            return parseAnki2File(requireNotNull(collectionFile))
+        } finally {
+            temporaryFiles.forEach { it.delete() }
         }
-        return parseAnki2Bytes(anki2Bytes!!)
+    }
+
+    private fun parseZstdCollectionBytes(bytes: ByteArray): List<AnkiWordEntity> {
+        if (bytes.size.toLong() > MAX_COLLECTION_COMPRESSED_BYTES) {
+            throw IllegalArgumentException("A coleção Anki excede o limite de tamanho suportado.")
+        }
+        val compressed = File.createTempFile("koto-anki-zstd-", ".anki21b", context.cacheDir)
+        return try {
+            compressed.writeBytes(bytes)
+            val collection = decompressZstdCollection(compressed)
+            try {
+                parseAnki2File(collection)
+            } finally {
+                collection.delete()
+            }
+        } finally {
+            compressed.delete()
+        }
+    }
+
+    private fun decompressZstdCollection(compressed: File): File {
+        val database = File.createTempFile("koto-anki-expanded-", ".anki2", context.cacheDir)
+        try {
+            FileInputStream(compressed).use { fileInput ->
+                ZstdInputStream(fileInput).use { zstdInput ->
+                    FileOutputStream(database).use { output ->
+                        copyLimited(zstdInput, output, MAX_COLLECTION_UNCOMPRESSED_BYTES)
+                    }
+                }
+            }
+            return database
+        } catch (error: Throwable) {
+            database.delete()
+            throw error
+        }
+    }
+
+    private fun copyLimited(input: InputStream, output: OutputStream, maxBytes: Long) {
+        val buffer = ByteArray(64 * 1024)
+        var copied = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (count == 0) continue
+            copied += count
+            if (copied > maxBytes) {
+                throw IllegalArgumentException("A coleção Anki excede o limite de tamanho suportado.")
+            }
+            output.write(buffer, 0, count)
+        }
+    }
+
+    private fun patchUnsupportedAnkiCollation(file: File) {
+        val source = "COLLATE unicase".toByteArray(Charsets.US_ASCII)
+        // SQLite Android does not register Anki's custom `unicase` collation. Replace it
+        // with a same-length built-in collation in the temporary copy, not the user's file.
+        val replacement = "COLLATE BINARY ".toByteArray(Charsets.US_ASCII)
+        check(source.size == replacement.size)
+
+        RandomAccessFile(file, "rw").use { database ->
+            val chunkSize = 64 * 1024
+            val fileLength = database.length()
+            val overlap = source.size - 1
+            var offset = 0L
+            while (offset < fileLength) {
+                val length = minOf(chunkSize.toLong(), fileLength - offset).toInt()
+                val chunk = ByteArray(length)
+                database.seek(offset)
+                database.readFully(chunk)
+                val lastStart = chunk.size - source.size
+                for (index in 0..lastStart) {
+                    val firstByte = chunk[index].toInt() and 0xFF
+                    if ((firstByte == 'C'.code || firstByte == 'c'.code) &&
+                        matchesAsciiIgnoreCase(chunk, index, source)
+                    ) {
+                        database.seek(offset + index)
+                        database.write(replacement)
+                    }
+                }
+                if (length < chunkSize) break
+                offset += (chunkSize - overlap)
+            }
+        }
+    }
+
+    private fun matchesAsciiIgnoreCase(bytes: ByteArray, offset: Int, value: ByteArray): Boolean {
+        for (index in value.indices) {
+            val actual = bytes[offset + index].toInt() and 0xFF
+            val expected = value[index].toInt() and 0xFF
+            val lowerActual = if (actual in 'A'.code..'Z'.code) actual + 32 else actual
+            val lowerExpected = if (expected in 'A'.code..'Z'.code) expected + 32 else expected
+            if (lowerActual != lowerExpected) return false
+        }
+        return true
     }
 
     // ---------- .anki2 (SQLite) ----------
@@ -263,20 +410,91 @@ class AnkiRepository(
         val tmp = File.createTempFile("koto-anki-", ".anki2", context.cacheDir)
         try {
             tmp.writeBytes(bytes)
-            val dbFile = SQLiteDatabase.openDatabase(tmp.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-            try {
-                return readAnki2Database(dbFile)
-            } finally {
-                dbFile.close()
-            }
+            return parseAnki2File(tmp)
         } finally {
             tmp.delete()
         }
     }
 
+    private fun parseAnki2File(file: File): List<AnkiWordEntity> {
+        patchUnsupportedAnkiCollation(file)
+        val dbFile = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            return readAnki2Database(dbFile)
+        } finally {
+            dbFile.close()
+        }
+    }
+
     private fun readAnki2Database(dbFile: SQLiteDatabase): List<AnkiWordEntity> {
-        // Nomes de decks (col.decks é JSON: { "id": {"name": "..."} })
-        val deckNames = HashMap<Long, String>()
+        val deckNames = readAnkiDeckNames(dbFile)
+        val modelFields = readAnkiModelFields(dbFile)
+        val noteFields = HashMap<Long, AnkiNoteFieldValues>()
+
+        dbFile.rawQuery("SELECT id, mid, flds FROM notes", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val modelId = c.getLong(1)
+                val flds = if (c.isNull(2)) "" else c.getString(2)
+                val selected = selectAnkiNoteFields(
+                    modelFields[modelId].orEmpty(),
+                    flds.split('\u001F')
+                )
+                if (selected.expression.isNotBlank()) noteFields[id] = selected
+            }
+        }
+        if (noteFields.isEmpty()) return emptyList()
+
+        val out = ArrayList<AnkiWordEntity>()
+        dbFile.rawQuery(
+            "SELECT nid, did, type, queue, ivl, reps, lapses FROM cards",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val note = noteFields[c.getLong(0)] ?: continue
+                val did = c.getLong(1)
+                val type = c.getInt(2)
+                val queue = c.getInt(3)
+                val ivl = c.getInt(4)
+                val reps = c.getInt(5)
+                val lapses = c.getInt(6)
+                val state = AnkiState.classify(type, queue, ivl)
+                out += AnkiWordEntity(
+                    expression = note.expression,
+                    reading = note.reading,
+                    state = state.name,
+                    intervalDays = ivl.coerceAtLeast(0),
+                    reps = reps,
+                    lapses = lapses,
+                    deckName = deckNames[did].orEmpty()
+                )
+            }
+        }
+
+        // If a note has multiple cards, keep the most advanced active card state.
+        return out.groupBy { it.expression }
+            .values
+            .map { group ->
+                group.maxWithOrNull(
+                    compareBy<AnkiWordEntity> { ankiStatePriority(AnkiState.fromDb(it.state)) }
+                        .thenBy { it.intervalDays }
+                        .thenBy { it.reps }
+                ) ?: group.first()
+            }
+    }
+
+    private fun readAnkiDeckNames(dbFile: SQLiteDatabase): Map<Long, String> {
+        val names = HashMap<Long, String>()
+        if (sqliteTableExists(dbFile, "decks")) {
+            runCatching {
+                dbFile.rawQuery("SELECT id, name FROM decks", null).use { c ->
+                    while (c.moveToNext()) names[c.getLong(0)] = c.getString(1).orEmpty()
+                }
+            }
+        }
+        if (names.isNotEmpty()) return names
+
+        // Anki versions before the normalized schema store decks as JSON in col.
         runCatching {
             dbFile.rawQuery("SELECT decks FROM col LIMIT 1", null).use { c ->
                 if (c.moveToFirst()) {
@@ -285,76 +503,63 @@ class AnkiRepository(
                         val obj = JSONObject(json)
                         val keys = obj.keys()
                         while (keys.hasNext()) {
-                            val k = keys.next()
-                            val name = obj.optJSONObject(k)?.optString("name").orEmpty()
-                            k.toLongOrNull()?.let { deckNames[it] = name }
+                            val key = keys.next()
+                            val name = obj.optJSONObject(key)?.optString("name").orEmpty()
+                            key.toLongOrNull()?.let { names[it] = name }
                         }
                     }
                 }
             }
         }
+        return names
+    }
 
-        val out = ArrayList<AnkiWordEntity>()
-        // notes.id -> flds (campos separados por \x1f)
-        val noteFields = HashMap<Long, String>()
-        runCatching {
-            dbFile.rawQuery("SELECT id, flds FROM notes", null).use { c ->
-                val idIdx = c.getColumnIndex("id")
-                val fldsIdx = c.getColumnIndex("flds")
-                while (c.moveToNext()) {
-                    val id = c.getLong(idIdx)
-                    val flds = if (fldsIdx >= 0 && !c.isNull(fldsIdx)) c.getString(fldsIdx) else ""
-                    noteFields[id] = flds
+    private fun readAnkiModelFields(dbFile: SQLiteDatabase): Map<Long, List<String>> {
+        val byModel = HashMap<Long, MutableMap<Int, String>>()
+        if (sqliteTableExists(dbFile, "fields")) {
+            runCatching {
+                dbFile.rawQuery("SELECT ntid, ord, name FROM fields ORDER BY ntid, ord", null).use { c ->
+                    while (c.moveToNext()) {
+                        byModel.getOrPut(c.getLong(0)) { sortedMapOf() }[c.getInt(1)] = c.getString(2).orEmpty()
+                    }
                 }
             }
         }
-        if (noteFields.isEmpty()) return emptyList()
+        if (byModel.isNotEmpty()) return byModel.mapValues { (_, fields) -> fields.toSortedMap().values.toList() }
 
-        dbFile.rawQuery(
-            "SELECT nid, did, type, queue, ivl, reps, lapses FROM cards",
-            null
-        ).use { c ->
-            val nidIdx = c.getColumnIndex("nid")
-            val didIdx = c.getColumnIndex("did")
-            val typeIdx = c.getColumnIndex("type")
-            val queueIdx = c.getColumnIndex("queue")
-            val ivlIdx = c.getColumnIndex("ivl")
-            val repsIdx = c.getColumnIndex("reps")
-            val lapsesIdx = c.getColumnIndex("lapses")
-            while (c.moveToNext()) {
-                val nid = c.getLong(nidIdx)
-                val flds = noteFields[nid] ?: continue
-                val parts = flds.split("\u001F")
-                if (parts.isEmpty()) continue
-                val expr = cleanField(parts[0])
-                if (expr.isBlank()) continue
-                val second = if (parts.size > 1) cleanField(parts[1]) else ""
-                val reading = if (second.isNotEmpty() && second.any { (KanaUtils.isHiragana(it) || KanaUtils.isKatakana(it)) }) second else ""
-                val type = if (typeIdx >= 0) c.getInt(typeIdx) else 0
-                val queue = if (queueIdx >= 0) c.getInt(queueIdx) else 0
-                val ivl = if (ivlIdx >= 0) c.getInt(ivlIdx) else 0
-                val reps = if (repsIdx >= 0) c.getInt(repsIdx) else 0
-                val lapses = if (lapsesIdx >= 0) c.getInt(lapsesIdx) else 0
-                val did = if (didIdx >= 0) c.getLong(didIdx) else 0L
-                val state = AnkiState.classify(type, queue, ivl)
-                out.add(
-                    AnkiWordEntity(
-                        expression = expr,
-                        reading = reading,
-                        state = state.name,
-                        intervalDays = if (ivl > 0) ivl else 0,
-                        reps = reps,
-                        lapses = lapses,
-                        deckName = deckNames[did].orEmpty()
-                    )
-                )
+        // Legacy collections have their model definitions in col.models JSON.
+        val legacy = HashMap<Long, List<String>>()
+        runCatching {
+            dbFile.rawQuery("SELECT models FROM col LIMIT 1", null).use { c ->
+                if (c.moveToFirst()) {
+                    val json = c.getString(0)
+                    if (!json.isNullOrBlank()) {
+                        val models = JSONObject(json)
+                        val modelKeys = models.keys()
+                        while (modelKeys.hasNext()) {
+                            val modelKey = modelKeys.next()
+                            val model = models.optJSONObject(modelKey) ?: continue
+                            val modelId = modelKey.toLongOrNull() ?: model.optLong("id", -1L)
+                            if (modelId < 0L) continue
+                            val fields = model.optJSONArray("flds") ?: continue
+                            val ordered = (0 until fields.length()).mapNotNull { index ->
+                                val field = fields.optJSONObject(index) ?: return@mapNotNull null
+                                field.optInt("ord", index) to field.optString("name").orEmpty()
+                            }.sortedBy { it.first }.map { it.second }
+                            legacy[modelId] = ordered
+                        }
+                    }
+                }
             }
         }
-        // Se um termo tiver vários cards, fica o de maior intervalo (mais conhecido)
-        return out.groupBy { it.expression }
-            .values
-            .map { group -> group.maxByOrNull { it.intervalDays + it.reps } ?: group.first() }
+        return legacy
     }
+
+    private fun sqliteTableExists(dbFile: SQLiteDatabase, tableName: String): Boolean =
+        dbFile.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            arrayOf(tableName)
+        ).use { it.moveToFirst() }
 
     // ---------- AnkiDroid (ContentProvider, best-effort) ----------
 
@@ -422,12 +627,5 @@ class AnkiRepository(
     private fun firstNonBlank(vararg values: String): String =
         values.firstOrNull { it.isNotBlank() }.orEmpty()
 
-    private fun cleanField(raw: String): String {
-        var s = raw.trim()
-        // Remove HTML do Anki (<b>, <br>, etc.)
-        s = s.replace(Regex("<[^>]+>"), " ")
-        s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        s = s.replace(Regex("\\s+"), " ").trim()
-        return s
-    }
+    private fun cleanField(raw: String): String = cleanAnkiField(raw)
 }

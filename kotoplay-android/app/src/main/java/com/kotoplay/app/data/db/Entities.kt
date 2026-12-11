@@ -176,6 +176,7 @@ data class DailyStatsEntity(
     tableName = "anki_words",
     indices = [
         Index(value = ["expression"], unique = true),
+        Index("reading"),
         Index("state")
     ]
 )

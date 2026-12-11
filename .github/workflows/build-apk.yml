@@ -167,7 +167,9 @@ jobs:
           - Unit tests and APK build passed in GitHub Actions.
           - Includes read-only AnkiDroid collection sync through its official ContentProvider API, with Android permission consent.
           - Includes experimental, manual, read-only AnkiConnect sync; use on a trusted local network only.
-          - Adds an option to show subtitles only while player controls are visible.
+          - Imports modern Anki packages with Zstandard-compressed collections and named note fields; subtitle matching includes both expressions and readings.
+          - Adds an in-player toggle to hide subtitles with the player controls.
+          - Prefers Japanese audio when opening a video if a Japanese track is available; the behavior can be disabled in settings.
           - External subtitle files are limited to 8 MiB.
           - Not yet validated on a physical device.
 
