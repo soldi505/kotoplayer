@@ -82,6 +82,9 @@ fun VocabularyScreen() {
     var yomitanLookup by remember { mutableStateOf<FullLookupResponse?>(null) }
     var yomitanError by remember { mutableStateOf<String?>(null) }
     var lookupLoading by remember { mutableStateOf(false) }
+    var showResetAnkiDialog by remember { mutableStateOf(false) }
+    var resettingAnki by remember { mutableStateOf(false) }
+    var resetAnkiError by remember { mutableStateOf<String?>(null) }
 
     val filteredSaved = remember(allWords, onlyFavorites, search) {
         allWords.filter { w ->
@@ -225,6 +228,23 @@ fun VocabularyScreen() {
             )
         }
 
+        if (showAnkiWords && ankiCount > 0) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = {
+                            resetAnkiError = null
+                            showResetAnkiDialog = true
+                        }
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = KotoColors.Vermilion)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Resetar palavras do Anki", color = KotoColors.Vermilion, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         if (showAnkiWords) {
             if (filteredAnki.isEmpty()) {
                 item {
@@ -260,6 +280,56 @@ fun VocabularyScreen() {
                 )
             }
         }
+    }
+
+    if (showResetAnkiDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!resettingAnki) showResetAnkiDialog = false },
+            containerColor = KotoColors.InkSurface,
+            title = { Text("Resetar palavras importadas?", color = KotoColors.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Isso apaga do KotoPlay as $ankiCount palavras sincronizadas/importadas do Anki. Não altera nem remove cartões no Anki ou no AnkiDroid; depois você pode sincronizar novamente.",
+                        color = KotoColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    resetAnkiError?.let { error ->
+                        Text(error, color = KotoColors.Vermilion, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !resettingAnki,
+                    onClick = {
+                        scope.launch {
+                            resettingAnki = true
+                            resetAnkiError = null
+                            try {
+                                app.ankiRepository.clearAll()
+                                showResetAnkiDialog = false
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                resetAnkiError = error.message ?: "Não foi possível resetar as palavras do Anki."
+                            } finally {
+                                resettingAnki = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (resettingAnki) "Apagando…" else "Resetar", color = KotoColors.Vermilion)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !resettingAnki,
+                    onClick = { showResetAnkiDialog = false }
+                ) {
+                    Text("Cancelar", color = KotoColors.TextSecondary)
+                }
+            }
+        )
     }
 
     val selectedWord = selectedAnkiWord

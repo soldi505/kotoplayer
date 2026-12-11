@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,6 +107,7 @@ fun HomeScreen(
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
     var pendingSubUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedStatsEntry by remember { mutableStateOf<MediaHistoryEntity?>(null) }
 
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -316,12 +318,21 @@ fun HomeScreen(
             ) {
                 Icon(Icons.Default.History, null, tint = KotoColors.TextSecondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Continuar assistindo",
-                    color = KotoColors.TextPrimary,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Column {
+                    Text(
+                        text = "Continuar assistindo",
+                        color = KotoColors.TextPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (recentMedia.isNotEmpty()) {
+                        Text(
+                            text = "Toque para continuar · segure para ver estatísticas de palavras",
+                            color = KotoColors.TextMuted,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
             }
         }
 
@@ -347,6 +358,7 @@ fun HomeScreen(
             items(recentMedia, key = { it.id }) { item ->
                 HistoryRow(
                     entry = item,
+                    onLongClick = { selectedStatsEntry = item },
                     onClick = {
                         val type = runCatching { MediaSourceType.valueOf(item.sourceType) }
                             .getOrDefault(MediaSourceType.LOCAL)
@@ -375,6 +387,13 @@ fun HomeScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    selectedStatsEntry?.let { entry ->
+        EpisodeWordStatsDialog(
+            entry = entry,
+            onDismiss = { selectedStatsEntry = null }
+        )
     }
 
     if (showUrlDialog) {
@@ -510,8 +529,110 @@ private fun ActionTile(
 }
 
 @Composable
+private fun EpisodeWordStatsDialog(
+    entry: MediaHistoryEntity,
+    onDismiss: () -> Unit
+) {
+    val total = entry.totalWordCount.coerceAtLeast(0)
+    val known = entry.knownWordCount.coerceIn(0, total)
+    val notKnown = total - known
+    val knownPercent = if (total > 0) ((known.toLong() * 100L) / total).toInt() else 0
+    val notKnownPercent = 100 - knownPercent
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = KotoColors.InkSurface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Estatísticas de palavras", color = KotoColors.TextPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                    entry.title,
+                    color = KotoColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            if (total == 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Ainda não há estatísticas salvas para este episódio.",
+                        color = KotoColors.TextPrimary,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "Abra o episódio e carregue uma legenda para analisar as palavras em relação à lista do Anki importada no KotoPlay.",
+                        color = KotoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "$total palavras únicas analisadas",
+                        color = KotoColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Conhecidas no Anki",
+                            color = KotoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "$known / $total · $knownPercent%",
+                            color = KotoColors.Matcha,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { knownPercent / 100f },
+                        color = KotoColors.Matcha,
+                        trackColor = KotoColors.InkElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Não conhecidas ou em aprendizado",
+                            color = KotoColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "$notKnown / $total · $notKnownPercent%",
+                            color = KotoColors.Amber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        "Valores calculados na última análise, com a coleção Anki que estava salva naquele momento.",
+                        color = KotoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Fechar", color = KotoColors.Vermilion)
+            }
+        }
+    )
+}
+
+@Composable
 private fun HistoryRow(
     entry: MediaHistoryEntity,
+    onLongClick: () -> Unit,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -531,7 +652,12 @@ private fun HistoryRow(
             .clip(RoundedCornerShape(14.dp))
             .background(KotoColors.InkSurface)
             .border(1.dp, KotoColors.InkBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClickLabel = "Continuar assistindo",
+                onLongClickLabel = "Mostrar estatísticas de palavras",
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
