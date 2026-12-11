@@ -12,10 +12,13 @@ import com.kotoplay.app.data.preferences.SecondarySubMode
 import com.kotoplay.app.data.preferences.SubtitleOutlineMode
 import com.kotoplay.app.data.repository.FullLookupResponse
 import com.kotoplay.app.data.repository.TermLookupResult
+import com.kotoplay.app.data.subtitle.MAX_SUBTITLE_BYTES
 import com.kotoplay.app.data.subtitle.SubtitleCue
 import com.kotoplay.app.data.subtitle.SubtitleParser
+import com.kotoplay.app.data.subtitle.SubtitleSizeLimitExceededException
 import com.kotoplay.app.data.subtitle.SubtitleTrackData
 import com.kotoplay.app.data.subtitle.findActiveIndex
+import com.kotoplay.app.data.subtitle.readLimitedSubtitleBytes
 import com.kotoplay.app.domain.japanese.AnkiState
 import com.kotoplay.app.domain.japanese.EpisodeWordStats
 import com.kotoplay.app.domain.japanese.SubtitleToken
@@ -386,7 +389,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val bytes = if (scheme == "http" || scheme == "https") {
                     downloadRemoteBytes(uri.toString(), activeCustomHeaders)
                 } else {
-                    app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    app.contentResolver.openInputStream(uri)?.use { it.readLimitedSubtitleBytes() }
                         ?: error("Não foi possível ler o arquivo de legenda.")
                 }
                 val text = decodeSubtitleBytes(bytes)
@@ -472,7 +475,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (code !in 200..299) {
                 error("HTTP $code ao baixar legenda remota")
             }
-            conn.inputStream.use { it.readBytes() }
+            if (conn.contentLengthLong > MAX_SUBTITLE_BYTES.toLong()) {
+                throw SubtitleSizeLimitExceededException(MAX_SUBTITLE_BYTES)
+            }
+            conn.inputStream.use { it.readLimitedSubtitleBytes() }
         } finally {
             conn.disconnect()
         }

@@ -105,6 +105,32 @@ jobs:
           echo "Compilando KotoPlay v${VER_NAME} (versionCode=${VER_CODE})..."
           gradle assembleDebug -PkotoVersionCode="${VER_CODE}" -PkotoVersionName="${VER_NAME}" --stacktrace
 
+      - name: Verify APK package, version and update signature
+        working-directory: ${{ steps.detect.outputs.dir }}
+        env:
+          EXPECTED_CERT_SHA256: "F5:B3:D7:D4:3C:C4:3B:31:D2:30:8F:BF:A1:6C:74:F6:A9:B5:AF:C7:8B:39:4D:D7:D5:74:67:27:29:25:5B:75"
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          test -f "$APK"
+          CERT_OUTPUT="$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK")"
+          echo "$CERT_OUTPUT"
+          ACTUAL_CERT_SHA256="$(echo "$CERT_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT_SHA256="$(echo "$EXPECTED_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$ACTUAL_CERT_SHA256" ] || [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "APK signing certificate does not match the installed app's certificate; refusing to publish an incompatible update."
+            exit 1
+          fi
+          BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
+          PACKAGE_LINE="$(echo "$BADGING" | grep -m1 "^package: name='com.kotoplay.app'")"
+          VERSION_CODE="$(echo "$PACKAGE_LINE" | cut -d"'" -f4)"
+          VERSION_NAME="$(echo "$PACKAGE_LINE" | cut -d"'" -f6)"
+          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -le 120 ]; then
+            echo "APK versionCode ($VERSION_CODE) is not newer than the installed 1.1.20 build (120)."
+            exit 1
+          fi
+          echo "Verified com.kotoplay.app $VERSION_NAME (versionCode=$VERSION_CODE) with the expected signing certificate."
+
       - name: Upload KotoPlay APK artifact
         uses: actions/upload-artifact@v6
         with:
