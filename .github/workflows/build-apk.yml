@@ -1,16 +1,27 @@
 name: Build KotoPlay Android APK
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Create a GitHub Release with the verified APK
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build:
     name: Test & Build APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -137,3 +148,27 @@ jobs:
           name: kotoplay-android-debug-apk
           path: "**/app/build/outputs/apk/debug/app-debug.apk"
           retention-days: 30
+
+      - name: Publish verified APK to GitHub Releases
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        working-directory: ${{ steps.detect.outputs.dir }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VER_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          TAG="v${VER_NAME}"
+          cat > /tmp/kotoplay-release-notes.md <<EOF
+          # KotoPlay ${VER_NAME}
+
+          - Android APK (debug build), versionCode ${VER_CODE}.
+          - Signing certificate and upgrade version were verified in CI.
+          - Unit tests and APK build passed in GitHub Actions.
+          - Includes experimental, manual, read-only AnkiConnect sync; use on a trusted local network only.
+          - External subtitle files are limited to 8 MiB.
+          - Not yet validated on a physical device.
+
+          Install over an existing installation only if its signing certificate matches; CI checks against the certificate verified for version 1.1.20.
+          EOF
+          gh release create "$TAG" "$APK#KotoPlay-${VER_NAME}.apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KotoPlay ${VER_NAME}" --notes-file /tmp/kotoplay-release-notes.md
