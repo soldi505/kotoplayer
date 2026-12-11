@@ -373,6 +373,12 @@ fun SettingsScreen() {
                     onCheckedChange = { c -> updatePrefs { it.copy(showCenterSeekButtons = c) } }
                 )
                 SwitchRow(
+                    title = "Mostrar legendas junto com os controles",
+                    subtitle = "Ao ocultar os controles, oculta as legendas também; toque para mostrar ambos",
+                    checked = settings.subtitlesFollowControls,
+                    onCheckedChange = { c -> updatePrefs { it.copy(subtitlesFollowControls = c) } }
+                )
+                SwitchRow(
                     title = "Auto-ocultar controles",
                     subtitle = "Esconde os botões automaticamente após 4 segundos",
                     checked = settings.autoHideControls,

@@ -1,5 +1,7 @@
 package com.kotoplay.app.ui.stats
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,10 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kotoplay.app.KotoPlayApp
 import com.kotoplay.app.data.preferences.PlayerSettings
 import com.kotoplay.app.data.repository.AnkiConnectClient
+import com.kotoplay.app.data.repository.AnkiDroidRepository
 import com.kotoplay.app.data.repository.StudyTotals
 import com.kotoplay.app.ui.theme.KotoColors
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +45,29 @@ fun StudyScreen() {
     var ankiIp by rememberSaveable { mutableStateOf("") }
     var ankiDeck by rememberSaveable { mutableStateOf("") }
     var ankiField by rememberSaveable { mutableStateOf("") }
+    var ankiDroidDeck by rememberSaveable { mutableStateOf("") }
+    var ankiDroidField by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(days) { totals = app.statsRepository.totals() }
+    val syncAnkiDroid: () -> Unit = {
+        busy = true
+        message = "Lendo a coleção do AnkiDroid…"
+        scope.launch {
+            message = try {
+                app.ankiDroidRepository.sync(context.contentResolver, ankiDroidDeck, ankiDroidField).message
+            } catch (e: Exception) {
+                "Falha ao ler o AnkiDroid: ${e.message ?: "confira se o app está instalado e a permissão foi concedida"}"
+            } finally { busy = false }
+        }
+    }
+    val ankiDroidPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            message = "Permissão de leitura negada. Para usar a API oficial, conceda a permissão ao KotoPlay nas configurações do Android."
+        } else {
+            syncAnkiDroid()
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -80,6 +106,20 @@ fun StudyScreen() {
         HorizontalDivider()
         Text("Anki", color = KotoColors.TextPrimary, fontSize = 22.sp)
         Text("$count expressões importadas. Young e mature contam como conhecidas; aprendendo e novas, como não conhecidas.", color = KotoColors.TextSecondary)
+        Text("AnkiDroid neste dispositivo", color = KotoColors.TextPrimary, fontSize = 18.sp)
+        Text("Lê cartões, notas e agendamento pela API oficial do AnkiDroid. A sincronização é somente leitura: não cria, modifica nem remove cartões ou dados na coleção. Permita o acesso quando o Android solicitar.", color = KotoColors.TextSecondary)
+        OutlinedTextField(value = ankiDroidDeck, onValueChange = { ankiDroidDeck = it }, label = { Text("Baralho do AnkiDroid (vazio: todos)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = ankiDroidField, onValueChange = { ankiDroidField = it }, label = { Text("Campo japonês (vazio: primeiro)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(enabled = !busy, onClick = {
+            if (!isAnkiDroidInstalled(context)) {
+                message = "Instale e abra o AnkiDroid neste dispositivo antes de sincronizar."
+            } else if (ContextCompat.checkSelfPermission(context, AnkiDroidRepository.READ_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                message = "Aguardando sua autorização para ler a coleção do AnkiDroid…"
+                ankiDroidPermission.launch(AnkiDroidRepository.READ_PERMISSION)
+            } else {
+                syncAnkiDroid()
+            }
+        }) { Text("Sincronizar AnkiDroid") }
         Text("Sincronizar com Anki no computador", color = KotoColors.TextPrimary, fontSize = 18.sp)
         Text("Com o Anki e o complemento AnkiConnect abertos no PC, conecte o celular à mesma rede Wi-Fi. Informe o IP local do PC. O AnkiConnect precisa aceitar conexões da rede. Sincronização manual, somente leitura.", color = KotoColors.TextSecondary)
         OutlinedTextField(value = ankiIp, onValueChange = { ankiIp = it }, label = { Text("IP local do computador") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -114,3 +154,16 @@ fun StudyScreen() {
         }
     }
 }
+
+@Suppress("DEPRECATION")
+private fun isAnkiDroidInstalled(context: Context): Boolean = runCatching {
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        context.packageManager.getPackageInfo(
+            AnkiDroidRepository.ANKIDROID_PACKAGE,
+            PackageManager.PackageInfoFlags.of(0L)
+        )
+    } else {
+        context.packageManager.getPackageInfo(AnkiDroidRepository.ANKIDROID_PACKAGE, 0)
+    }
+    true
+}.getOrDefault(false)

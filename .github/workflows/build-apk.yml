@@ -165,7 +165,9 @@ jobs:
           - Android APK (debug build), versionCode ${VER_CODE}.
           - Signing certificate and upgrade version were verified in CI.
           - Unit tests and APK build passed in GitHub Actions.
+          - Includes read-only AnkiDroid collection sync through its official ContentProvider API, with Android permission consent.
           - Includes experimental, manual, read-only AnkiConnect sync; use on a trusted local network only.
+          - Adds an option to show subtitles only while player controls are visible.
           - External subtitle files are limited to 8 MiB.
           - Not yet validated on a physical device.
 

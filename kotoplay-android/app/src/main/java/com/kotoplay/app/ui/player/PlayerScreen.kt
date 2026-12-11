@@ -649,7 +649,9 @@ fun PlayerScreen(
         }
     }
 
-    val showNativeBitmapSub = viewModel.isUsingNativeBitmapSubtitle()
+    val controlsVisible = state.showControls && !state.isLocked && state.lookupResponse == null
+    val subtitleOverlayVisible = !playerSettings.subtitlesFollowControls || controlsVisible
+    val showNativeBitmapSub = viewModel.isUsingNativeBitmapSubtitle() && subtitleOverlayVisible
     val exoResizeMode = when (state.resizeMode) {
         VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -1012,7 +1014,6 @@ fun PlayerScreen(
         }
 
         // 5) Gradientes sutis quando os controles estão visíveis
-        val controlsVisible = state.showControls && !state.isLocked && state.lookupResponse == null
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -1457,27 +1458,34 @@ fun PlayerScreen(
             controlsVisible -> maxOf(114f, baseMargin + 64f).dp
             else -> baseMargin.dp
         }
-        InteractiveSubtitleBar(
-            tokens = state.activeTokens,
-            tokensMatchText = state.activeTokensText == currentRawSub,
-            rawText = currentRawSub,
-            secondaryText = state.activeSecondaryText,
-            showFurigana = state.showFurigana,
-            settings = playerSettings,
-            secondaryMode = state.secondaryMode,
-            secondaryRevealed = state.secondaryRevealedForCue,
-            selectedRange = state.selectedRange,
-            ankiStates = state.ankiStates,
-            useAnkiColors = playerSettings.useAnkiKnowledge,
-            onTokenClick = { token -> viewModel.lookupToken(token) },
-            onRevealSecondary = {
-                if (!state.isLocked) viewModel.revealSecondaryCue()
-            },
+        AnimatedVisibility(
+            visible = subtitleOverlayVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .displayCutoutPadding()
                 .padding(bottom = bottomPadding)
-        )
+        ) {
+            InteractiveSubtitleBar(
+                tokens = state.activeTokens,
+                tokensMatchText = state.activeTokensText == currentRawSub,
+                rawText = currentRawSub,
+                secondaryText = state.activeSecondaryText,
+                showFurigana = state.showFurigana,
+                settings = playerSettings,
+                secondaryMode = state.secondaryMode,
+                secondaryRevealed = state.secondaryRevealedForCue,
+                selectedRange = state.selectedRange,
+                ankiStates = state.ankiStates,
+                useAnkiColors = playerSettings.useAnkiKnowledge,
+                onTokenClick = { token -> viewModel.lookupToken(token) },
+                onRevealSecondary = {
+                    if (!state.isLocked) viewModel.revealSecondaryCue()
+                }
+            )
+        }
 
         if (controlsVisible && playerSettings.showEpisodeWordStats && state.episodeStatsReady && state.lookupResponse == null) {
             Text(
