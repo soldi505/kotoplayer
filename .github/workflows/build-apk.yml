@@ -170,6 +170,7 @@ jobs:
           - Imports modern Anki packages with Zstandard-compressed collections and named note fields; subtitle matching includes both expressions and readings.
           - Adds an in-player toggle to hide subtitles with the player controls.
           - Prefers Japanese audio when opening a video if a Japanese track is available; the behavior can be disabled in settings.
+          - Fixes Japanese subtitle crashes and Android cloze-regex parsing; improves automatic Japanese field selection for AnkiDroid, AnkiConnect, and file imports. An optional AnkiConnect API key is supported.
           - External subtitle files are limited to 8 MiB.
           - Not yet validated on a physical device.
 

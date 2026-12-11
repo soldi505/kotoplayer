@@ -68,6 +68,13 @@ class AnkiFieldMapperTest {
     }
 
     @Test
+    fun stripsClozeMarkupWithoutBreakingJapaneseSubtitleLookup() {
+        assertEquals("日本語を勉強する", cleanAnkiField("{{c1::日本語::にほんご}}を勉強する"))
+        assertEquals("日本語", cleanAnkiField("{{c2::日本語}}"))
+        assertEquals(listOf("日本語"), ankiLookupAliases("{{c1::日本語::にほんご}}"))
+    }
+
+    @Test
     fun lookupAliasesMatchHiraganaAndKatakana() {
         assertEquals(listOf("ワタシ", "わたし"), ankiLookupAliases("ワタシ"))
         assertTrue(ankiLookupAliases("私[わたし]").contains("私"))

@@ -42,9 +42,14 @@ class AnkiDroidRepository(private val db: KotoDatabase) {
 
         for ((noteId, note) in notes) {
             val fieldsForModel = modelFields[note.modelId].orEmpty()
-            val fieldIndex = selectAnkiDroidFieldIndex(fieldsForModel, field)
-            val expression = cleanAnkiDroidField(note.fields.getOrNull(fieldIndex).orEmpty())
-            if (fieldIndex < 0 || expression.isBlank()) {
+            val mappedFields = selectAnkiNoteFields(fieldsForModel, note.fields)
+            val expression = if (field.isBlank()) {
+                mappedFields.expression
+            } else {
+                val fieldIndex = selectAnkiDroidFieldIndex(fieldsForModel, field)
+                cleanAnkiExpression(note.fields.getOrNull(fieldIndex).orEmpty())
+            }
+            if (expression.isBlank() || !containsJapanese(expression)) {
                 skipped++
                 continue
             }
@@ -54,6 +59,7 @@ class AnkiDroidRepository(private val db: KotoDatabase) {
                 ?: continue
             val entry = AnkiWordEntity(
                 expression = expression,
+                reading = mappedFields.reading,
                 state = card.state.name,
                 intervalDays = card.intervalDays,
                 reps = card.reps,

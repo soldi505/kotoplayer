@@ -561,67 +561,6 @@ class AnkiRepository(
             arrayOf(tableName)
         ).use { it.moveToFirst() }
 
-    // ---------- AnkiDroid (ContentProvider, best-effort) ----------
-
-    /**
-     * Tenta ler os cards direto do AnkiDroid instalado
-     * (content://com.ichi2.anki.flashcards/cards).
-     * Retorna mensagem de erro amigável se o AnkiDroid não estiver instalado
-     * ou a API não estiver disponível — nesse caso use a importação de arquivo.
-     */
-    suspend fun syncFromAnkiDroid(): AnkiImportResult = withContext(Dispatchers.IO) {
-        val pkg = "com.ichi2.anki"
-        val pm = context.packageManager
-        val installed = runCatching {
-            pm.getPackageInfo(pkg, 0)
-            true
-        }.getOrDefault(false)
-        if (!installed) {
-            return@withContext AnkiImportResult(
-                0, 0,
-                "AnkiDroid não encontrado. Instale o AnkiDroid ou importe um arquivo .apkg/.txt do Anki."
-            )
-        }
-        // A leitura via ContentProvider exige a permissão
-        // com.ichi2.anki.permission.READ_WRITE_DATABASE (solicitada na tela).
-        // Se não tiver, o query lança SecurityException.
-        try {
-            val uri = android.net.Uri.parse("content://com.ichi2.anki.flashcards/cards")
-            val cursor = context.contentResolver.query(uri, null, null, null, null)
-                ?: return@withContext AnkiImportResult(
-                    0, 0,
-                    "AnkiDroid respondeu vazio. Ative a API do AnkiDroid (Avançado > Ativar API) ou importe um arquivo."
-                )
-            cursor.use { c ->
-                // Colunas variam por versão; tenta as mais comuns
-                val cols = c.columnNames.map { it.lowercase() }
-                val hasExpr = cols.any { it in listOf("expression", "front", "field", "sfld", "flds") }
-                if (!hasExpr) {
-                    return@withContext AnkiImportResult(
-                        0, 0,
-                        "Versão do AnkiDroid sem API de leitura compatível. Use a importação de arquivo .apkg."
-                    )
-                }
-                // Se chegarmos aqui, a API existe — mas o mapeamento de colunas
-                // varia muito entre versões. Por segurança, orientamos o arquivo.
-                return@withContext AnkiImportResult(
-                    0, 0,
-                    "AnkiDroid detectado, mas a leitura direta varia por versão. Use 'Importar arquivo do Anki' (.apkg/.txt) para garantir."
-                )
-            }
-        } catch (e: SecurityException) {
-            return@withContext AnkiImportResult(
-                0, 0,
-                "Falta a permissão do AnkiDroid. Toque em 'Sincronizar com AnkiDroid' de novo e permita o acesso."
-            )
-        } catch (e: Exception) {
-            return@withContext AnkiImportResult(
-                0, 0,
-                "Não consegui ler do AnkiDroid (${e.message}). Use a importação de arquivo .apkg/.txt."
-            )
-        }
-    }
-
     // ---------- helpers ----------
 
     private fun firstNonBlank(vararg values: String): String =

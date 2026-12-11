@@ -4,6 +4,8 @@ import com.kotoplay.app.domain.japanese.KanaUtils
 import java.text.Normalizer
 import java.util.Locale
 
+private val ANKI_CLOZE_REGEX = Regex("""\{\{c\d+::(.*?)(?:::[^}]+)?\}\}""")
+
 /** Fields selected from one Anki note for subtitle matching. */
 internal data class AnkiNoteFieldValues(
     val expression: String,
@@ -73,8 +75,8 @@ internal fun cleanAnkiField(raw: String): String {
         .replace(Regex("(?i)<br\\s*/?>"), " ")
         .replace(Regex("(?i)</?(?:div|p|li|tr|h[1-6])\\b[^>]*>"), " ")
         .replace(Regex("(?is)<[^>]+>"), "")
-        .replace(Regex("(?i)\\[sound:[^\\]]*]"), " ")
-        .replace(Regex("\\{\\{c\\d+::(.*?)(?:::[^}]+)?}}")) { it.groupValues[1] }
+        .replace(Regex("""(?i)\[sound:[^\]]*\]"""), " ")
+        .replace(ANKI_CLOZE_REGEX) { it.groupValues[1] }
 
     text = text
         .replace("&nbsp;", " ", ignoreCase = true)
@@ -92,7 +94,7 @@ internal fun cleanAnkiField(raw: String): String {
 /** Strips common Anki/Yomichan furigana notation from the expression key. */
 internal fun cleanAnkiExpression(raw: String): String = Normalizer.normalize(
     cleanAnkiField(raw)
-        .replace(Regex("""\[(.*?)]|\((.*?)\)|（(.*?)）""")) { match ->
+        .replace(Regex("""\[(.*?)\]|\((.*?)\)|（(.*?)）""")) { match ->
             val annotation = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }.orEmpty()
             if (annotation.isNotBlank() && annotation.all(::isKana)) "" else match.value
         }
@@ -162,7 +164,7 @@ private fun readingFieldScore(name: String): Int = when {
     else -> 0
 }
 
-private fun containsJapanese(value: String): Boolean = value.any {
+internal fun containsJapanese(value: String): Boolean = value.any {
     KanaUtils.isKanji(it) || KanaUtils.isHiragana(it) || KanaUtils.isKatakana(it)
 }
 

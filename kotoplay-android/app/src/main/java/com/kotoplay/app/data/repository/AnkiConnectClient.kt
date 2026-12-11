@@ -13,7 +13,7 @@ import java.net.URL
 
 /** Read-only AnkiConnect v6 client. It never sends commands modifying Anki. */
 class AnkiConnectClient(private val db: KotoDatabase) {
-    suspend fun sync(ip: String, deck: String, field: String): AnkiImportResult = withContext(Dispatchers.IO) {
+    suspend fun sync(ip: String, deck: String, field: String, apiKey: String = ""): AnkiImportResult = withContext(Dispatchers.IO) {
         val parts = ip.trim().split('.')
         require(parts.size == 4 && parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }) { "Informe o IPv4 do computador, por exemplo 192.168.1.10." }
         val n = parts.map { it.toInt() }
@@ -30,8 +30,9 @@ class AnkiConnectClient(private val db: KotoDatabase) {
                 conn.instanceFollowRedirects = false
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
-                val body = JSONObject().put("action", action).put("version", 6).put("params", params).toString()
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val request = JSONObject().put("action", action).put("version", 6).put("params", params)
+                if (apiKey.isNotBlank()) request.put("key", apiKey.trim())
+                conn.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
                 check(conn.responseCode == 200) { "AnkiConnect respondeu HTTP ${conn.responseCode}." }
                 val response = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                 if (!response.isNull("error")) error("AnkiConnect: ${response.getString("error")}")
@@ -58,11 +59,16 @@ class AnkiConnectClient(private val db: KotoDatabase) {
                 val entries = fields.keys().asSequence().mapNotNull { name ->
                     fields.optJSONObject(name)?.let { Triple(name, it.optInt("order", Int.MAX_VALUE), it.optString("value", "")) }
                 }.sortedBy { it.second }.toList()
-                val raw = if (field.isBlank()) entries.firstOrNull()?.third else entries.firstOrNull { it.first.equals(field.trim(), true) }?.third
-                val expression = raw.orEmpty().replace(Regex("<[^>]*>"), " ").replace("&nbsp;", " ").replace("&amp;", "&").replace(Regex("\\s+"), " ").trim()
-                if (expression.isBlank()) { skipped++; continue }
+                val mappedFields = selectAnkiNoteFields(entries.map { it.first }, entries.map { it.third })
+                val rawExpression = if (field.isBlank()) {
+                    mappedFields.expression
+                } else {
+                    entries.firstOrNull { it.first.equals(field.trim(), ignoreCase = true) }?.third.orEmpty()
+                }
+                val expression = cleanAnkiExpression(rawExpression)
+                if (expression.isBlank() || !containsJapanese(expression)) { skipped++; continue }
                 val state = AnkiState.classify(card.getInt("type"), card.getInt("queue"), card.getInt("interval"))
-                val entry = AnkiWordEntity(expression = expression, state = state.name, intervalDays = card.getInt("interval"), reps = card.optInt("reps"), lapses = card.optInt("lapses"), deckName = card.optString("deckName"))
+                val entry = AnkiWordEntity(expression = expression, reading = mappedFields.reading, state = state.name, intervalDays = card.getInt("interval"), reps = card.optInt("reps"), lapses = card.optInt("lapses"), deckName = card.optString("deckName"))
                 fun rank(s: String): Int = when (s) { "MATURE" -> 4; "YOUNG" -> 3; "LEARNING" -> 2; "NEW" -> 1; else -> 0 }
                 val old = words[expression]
                 if (old == null || rank(entry.state) > rank(old.state)) words[expression] = entry

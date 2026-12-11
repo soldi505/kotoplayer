@@ -3,6 +3,7 @@ package com.kotoplay.app.ui.player
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kotoplay.app.KotoPlayApp
@@ -21,8 +22,10 @@ import com.kotoplay.app.data.subtitle.findActiveIndex
 import com.kotoplay.app.data.subtitle.readLimitedSubtitleBytes
 import com.kotoplay.app.domain.japanese.AnkiState
 import com.kotoplay.app.domain.japanese.EpisodeWordStats
+import com.kotoplay.app.domain.japanese.KanaUtils
 import com.kotoplay.app.domain.japanese.SubtitleToken
 import com.kotoplay.app.domain.japanese.YouTubeUrlUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -256,7 +259,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // Pré-tokeniza as primeiras falas para entrar sem nenhum pulo
         for (cue in jpTrack.cues.take(4)) {
             if (cue.text.isNotBlank() && getCachedTokens(cue.text) == null) {
-                putCachedTokens(cue.text, dictRepo.tokenizeSubtitle(cue.text))
+                putCachedTokens(cue.text, tokenizeSubtitleSafely(cue.text))
             }
         }
         _uiState.update {
@@ -296,6 +299,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------- Anki + Estatísticas (estilo Migaku) ----------
 
+    /** Keep subtitle rendering alive if a dictionary or an imported deck contains malformed data. */
+    private suspend fun tokenizeSubtitleSafely(text: String): List<SubtitleToken> = try {
+        dictRepo.tokenizeSubtitle(text)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.e("PlayerViewModel", "Subtitle tokenization failed; showing plain text", error)
+        text.mapIndexed { index, character ->
+            SubtitleToken(
+                surface = character.toString(),
+                startIndex = index,
+                endIndex = index + 1,
+                isPunctuation = KanaUtils.isPunctuation(character)
+            )
+        }
+    }
+
     /** Carrega o mapa de conhecimento do Anki para as palavras do episódio. */
     fun refreshAnkiStates(expressions: Collection<String>) {
         if (!settings.value.useAnkiKnowledge) {
@@ -303,7 +323,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val map = ankiRepo.knowledgeMap(expressions)
+            val map = try {
+                ankiRepo.knowledgeMap(expressions)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("PlayerViewModel", "Anki lookup failed for subtitle words", error)
+                return@launch
+            }
             if (!settings.value.useAnkiKnowledge || map.isEmpty()) return@launch
             _uiState.update { current -> current.copy(ankiStates = current.ankiStates + map) }
         }
@@ -327,7 +354,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val keysByWord = LinkedHashMap<String, LinkedHashSet<String>>()
             for (cue in track.cues) {
                 if (cue.text.isBlank()) continue
-                val tokens = getCachedTokens(cue.text) ?: dictRepo.tokenizeSubtitle(cue.text)
+                val tokens = getCachedTokens(cue.text) ?: tokenizeSubtitleSafely(cue.text)
                 putCachedTokens(cue.text, tokens)
                 for (token in tokens) {
                     if (token.isPunctuation) continue
@@ -341,11 +368,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (keysByWord.isEmpty()) return@launch
-            if (ankiRepo.count() == 0) {
+            val ankiCount = try {
+                ankiRepo.count()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("PlayerViewModel", "Could not read the Anki collection", error)
                 _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
                 return@launch
             }
-            val knowledge = ankiRepo.knowledgeMap(keysByWord.values.flatten())
+            if (ankiCount == 0) {
+                _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
+                return@launch
+            }
+            val knowledge = try {
+                ankiRepo.knowledgeMap(keysByWord.values.flatten())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("PlayerViewModel", "Could not calculate episode Anki statistics", error)
+                _uiState.update { it.copy(ankiStates = emptyMap(), episodeStatsReady = false) }
+                return@launch
+            }
             var mature = 0; var young = 0; var learning = 0; var newW = 0
             for (lookupKeys in keysByWord.values) {
                 val state = lookupKeys.firstNotNullOfOrNull { knowledge[it] }
@@ -424,7 +468,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     for (i in startIdx until minOf(parsed.cues.size, startIdx + 3)) {
                         val t = parsed.cues[i].text
                         if (t.isNotBlank()) {
-                            putCachedTokens(t, dictRepo.tokenizeSubtitle(t))
+                            putCachedTokens(t, tokenizeSubtitleSafely(t))
                         }
                     }
                 }
@@ -688,7 +732,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         // Tokeniza primeiro e atualiza texto + furigana atomicamente para eliminar o "pulinho"
         embeddedTokenizeJob = viewModelScope.launch {
-            val tokens = dictRepo.tokenizeSubtitle(cleaned)
+            val tokens = tokenizeSubtitleSafely(cleaned)
             putCachedTokens(cleaned, tokens)
             var isStillCurrent = false
             _uiState.update { cur ->
@@ -827,7 +871,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         tokenizeJob?.cancel()
         tokenizeJob = viewModelScope.launch {
-            val tokens = dictRepo.tokenizeSubtitle(text)
+            val tokens = tokenizeSubtitleSafely(text)
             putCachedTokens(text, tokens)
             var isStillCurrent = false
             _uiState.update { cur ->
@@ -850,7 +894,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             for (t in nextTexts) {
                 if (getCachedTokens(t) == null) {
-                    val tokens = dictRepo.tokenizeSubtitle(t)
+                    val tokens = tokenizeSubtitleSafely(t)
                     putCachedTokens(t, tokens)
                 }
             }
