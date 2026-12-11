@@ -484,7 +484,7 @@ fun PlayerScreen(
                 )
             }
             builder.build().apply {
-                applyJapaneseAudioPreference(this, playerSettings.preferJapaneseAudio)
+                applyJapaneseAudioPreference(playerSettings.preferJapaneseAudio)
                 setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
                 prepare()
                 if (request.resumePositionMs > 0L) seekTo(request.resumePositionMs)
